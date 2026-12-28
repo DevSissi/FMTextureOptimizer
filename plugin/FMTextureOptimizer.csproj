@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Configurations>Debug;Release;ReleaseShare</Configurations>
+    <TargetFramework>net6.0</TargetFramework>
+    <LangVersion>11.0</LangVersion>
+    <Version>1.2.0</Version>
+    <Product>FM Texture Optimizer</Product>
+    <AssemblyName>FMTextureOptimizer</AssemblyName>
+    <RootNamespace>FMTextureOptimizer</RootNamespace>
+    <!-- UnityEngine.CoreModule 导出的同名 NullableAttribute 缺少编译器需要的构造函数。 -->
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <DebugType>none</DebugType>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <EnableDefaultNoneItems>false</EnableDefaultNoneItems>
+    <GameDir Condition="'$(GameDir)' == ''">$(FM_GAME_DIR)</GameDir>
+    <Core>$(GameDir)/BepInEx/core</Core>
+    <Interop>$(GameDir)/BepInEx/interop</Interop>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)' == 'ReleaseShare'">
+    <Optimize>true</Optimize>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>$(MSBuildProjectDirectory)/../.scratch/dist/plugin/FMTextureOptimizer/</OutputPath>
+  </PropertyGroup>
+  <Target Name="CheckLocalReferences" BeforeTargets="ResolveReferences">
+    <Error Condition="!Exists('$(Interop)/SI.Core.dll')" Text="Set FM_GAME_DIR to the FM27 installation after BepInEx has generated interop assemblies." />
+    <Error Condition="!Exists('native/libzstd.dll') or !Exists('native/LICENSE.zstd.txt')" Text="Run Get-NativeLibraries.ps1 before building." />
+  </Target>
+  <ItemGroup>
+    <Reference Include="0Harmony" HintPath="$(Core)/0Harmony.dll" Private="false" />
+    <Reference Include="BepInEx.Core" HintPath="$(Core)/BepInEx.Core.dll" Private="false" />
+    <Reference Include="BepInEx.Unity.IL2CPP" HintPath="$(Core)/BepInEx.Unity.IL2CPP.dll" Private="false" />
+    <Reference Include="Il2CppInterop.Runtime" HintPath="$(Core)/Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="Il2Cppmscorlib" HintPath="$(Interop)/Il2Cppmscorlib.dll" Private="false" />
+    <Reference Include="SI.Core" HintPath="$(Interop)/SI.Core.dll" Private="false" />
+    <Reference Include="Unity.ResourceManager" HintPath="$(Interop)/Unity.ResourceManager.dll" Private="false" />
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(Interop)/UnityEngine.CoreModule.dll" Private="false" />
+    <Compile Include="SharePlugin.cs;TextureDirectoryIndex.cs;TextureArchive.cs;Bc3Texture.cs;ConfigLoader.cs" />
+    <Compile Include="../shared/TextureMappings.cs" Link="TextureMappings.cs" />
+    <Reference Include="SI.Addressables" HintPath="$(Interop)/SI.Addressables.dll" Private="false" />
+    <None Include="native/libzstd.dll;native/LICENSE.zstd.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

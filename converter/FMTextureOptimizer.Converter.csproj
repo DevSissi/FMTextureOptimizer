@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <AssemblyName>FMTextureOptimizer.Converter</AssemblyName>
+    <RootNamespace>FMTextureOptimizer.Converter</RootNamespace>
+    <Version>1.2.0</Version>
+    <Product>FM Texture Optimizer</Product>
+    <Description>FM Texture Optimizer · FM27 纹理优化器</Description>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../shared/TextureMappings.cs" Link="TextureMappings.cs" />
+    <PackageReference Include="BCnEncoder.Net" Version="2.3.0" />
+    <Content Include="../plugin/native/libzstd.dll" Link="libzstd.dll" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../plugin/native/LICENSE.zstd.txt" Link="licenses/LICENSE.zstd.txt" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    <Content Include="licenses/*.txt" CopyToOutputDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+  </ItemGroup>
+  <Target Name="PublishRuntimeNotices" AfterTargets="Publish">
+    <ItemGroup>
+      <_Runtime Include="@(ResolvedRuntimePack)" Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.NETCore.App'" />
+      <_Desktop Include="@(ResolvedRuntimePack)" Condition="'%(ResolvedRuntimePack.FrameworkName)' == 'Microsoft.WindowsDesktop.App'" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_Runtime->'%(PackageDirectory)/LICENSE.TXT')" DestinationFiles="$(PublishDir)licenses/LICENSE.dotnet.txt" />
+    <Copy SourceFiles="@(_Runtime->'%(PackageDirectory)/THIRD-PARTY-NOTICES.TXT')" DestinationFiles="$(PublishDir)licenses/THIRD-PARTY-NOTICES.dotnet.txt" />
+    <Copy SourceFiles="@(_Desktop->'%(PackageDirectory)/LICENSE')" DestinationFiles="$(PublishDir)licenses/LICENSE.WindowsDesktop.txt" />
+    <Copy SourceFiles="$(NuGetPackageRoot)/communitytoolkit.highperformance/8.4.0/License.md" DestinationFiles="$(PublishDir)licenses/LICENSE.CommunityToolkit.txt" />
+    <Copy SourceFiles="$(NuGetPackageRoot)/communitytoolkit.highperformance/8.4.0/ThirdPartyNotices.txt" DestinationFiles="$(PublishDir)licenses/THIRD-PARTY-NOTICES.CommunityToolkit.txt" />
+  </Target>
+</Project>

@@ -1,0 +1,533 @@
+using Microsoft.Win32;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+
+namespace FMTextureOptimizer.Converter;
+
+public partial class MainWindow : Window
+{
+    private CancellationTokenSource? active;
+    private Selection? selection, filtered;
+    private string? alternative;
+    private bool pathChosen, converting, closing, restoreRunning;
+    private string notes = "";
+    private TaskCompletionSource<bool>? dialog;
+    private IInputElement? previousFocus;
+    private readonly HashSet<string> chosen = new(StringComparer.OrdinalIgnoreCase);
+
+    // 使用“.”区分根目录文件与恰好也叫“本层 PNG”的实际文件夹。
+    private record Option(string Key, string Title, string Hint, bool Initial, bool Enabled, Action<Option> Changed)
+    {
+        public string Id => "Group." + Key;
+        public bool Checked
+        {
+            get;
+            set
+            {
+                if (field == value || !Enabled) return;
+                field = value;
+                Changed(this);
+            }
+        } = Initial;
+    }
+
+    public MainWindow()
+    {
+        InitializeComponent();
+        PrepareWindow();
+        Loaded += Ready;
+    }
+
+    private async void Ready(object sender, RoutedEventArgs e)
+    {
+        Loaded -= Ready;
+        var path = await Task.Run(GraphicsFolder.Detect);
+        if (pathChosen || closing || !IsLoaded) return;
+        if (path != null) SetPath(path);
+        else SourceFolder.Focus();
+    }
+
+    private static string Size(long count)
+    {
+        string[] units = ["B", "KiB", "MiB", "GiB", "TiB"];
+        double value = count;
+        int unit = 0;
+        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
+        return $"{value:0.##} {units[unit]}";
+    }
+
+    private void Browse(object sender, RoutedEventArgs e)
+    {
+        if (converting || dialog != null) return;
+        pathChosen = true;
+        var picker = new OpenFolderDialog { Title = "选择图像文件夹", Multiselect = false };
+        if (selection != null) picker.InitialDirectory = selection.Root;
+        if (picker.ShowDialog(this) == true) SetPath(picker.FolderName);
+    }
+
+    private void SetPath(string path)
+    {
+        if (SourceFolder.Text == path) _ = ScanAsync(true);
+        else SourceFolder.Text = path;
+    }
+
+    private void SwitchScope(object sender, RoutedEventArgs e)
+    {
+        if (!converting && alternative != null) SetPath(alternative);
+    }
+
+    private void OnPathKey(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter || converting) return;
+        e.Handled = true;
+        BrowseButton.Focus();
+        _ = ScanAsync(true);
+    }
+
+    private void OnDragOver(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        bool accepts = !converting && dialog == null;
+        e.Effects = accepts ? DragDropEffects.Copy : DragDropEffects.None;
+        DragHalo.Visibility = accepts ? Visibility.Visible : Visibility.Collapsed;
+        e.Handled = true;
+    }
+
+    private void OnDragLeave(object sender, DragEventArgs e) => DragHalo.Visibility = Visibility.Collapsed;
+
+    private void OnDrop(object sender, DragEventArgs e)
+    {
+        OnDragLeave(sender, e);
+        if (e.Data.GetData(DataFormats.FileDrop) is not string[] paths) return;
+        e.Handled = true;
+        if (converting || dialog != null) return;
+        if (paths.Length == 1 && Directory.Exists(paths[0])) SetPath(paths[0]);
+        else _ = Ask("请选择一个文件夹", "一次拖入一个文件夹，再选择其中需要转换的子目录。");
+    }
+
+    private void OnSourceChanged(object sender, RoutedEventArgs e)
+    {
+        if (IsInitialized && !converting)
+        {
+            pathChosen = true;
+            _ = ScanAsync(false);
+        }
+    }
+
+    private void State(string label, string result, string count = "", double? percent = null,
+                       bool busy = false, bool error = false, string details = "")
+    {
+        StatusText.Text = label;
+        StatusText.SetResourceReference(TextBlock.ForegroundProperty, error ? "Alert" : "Ink");
+        ResultText.Text = result;
+        ScanNote.Text = result;
+        ScanNote.Visibility = Summary.Visibility == Visibility.Collapsed && result.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ResultText.ToolTip = result;
+        ResultText.TextWrapping = busy ? TextWrapping.NoWrap : TextWrapping.Wrap;
+        ResultText.TextTrimming = TextTrimming.CharacterEllipsis;
+        ProgressText.Text = count;
+        notes = details;
+        DetailsButton.Visibility = details.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        StatusRow.Visibility = label.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        WorkProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        WorkProgress.IsIndeterminate = busy && percent == null;
+        WorkProgress.Value = percent ?? 0;
+    }
+
+    private void ShowFailure(Exception error)
+    {
+        if (error is AggregateException aggregate) error = aggregate.Flatten().InnerExceptions[0];
+        string info = error switch
+        {
+            PackConflictException => "当前目录同时有新旧两份纹理包。请将其中一份移出图包目录后再试。",
+            ForeignPackException => "同名目录不是可替换的纹理包，已保留所有文件。",
+            MissingOriginalException => "原图缺失或无法读取，原纹理包已保留。",
+            DirectoryNotFoundException => "找不到这个文件夹，请检查路径。",
+            UnauthorizedAccessException => "无法访问文件夹或其中的文件，请检查是否可读写。",
+            DllNotFoundException or BadImageFormatException => "运行库加载失败，请重新完整解压 Windows x64 发行包。",
+            IOException e when (e.HResult & 0xffff) is 39 or 112 => "磁盘空间不足，请腾出空间后重试。",
+            IOException => "文件读写失败，请检查目录或退出游戏后重试。",
+            _ => "请检查详细信息后重试。"
+        };
+        State(restoreRunning ? "未恢复原版" : converting ? "转换未完成" : "无法扫描",
+              info, error: true, details: error.Message);
+    }
+
+    private IProgress<JobProgress> Updates(CancellationTokenSource current) =>
+        new Progress<JobProgress>(msg =>
+        {
+            if (current != active || current.IsCancellationRequested) return;
+            var text = msg.Phase switch
+            {
+                Phase.Scanning => "扫描图像",
+                Phase.PriorPack => "核对已有纹理包",
+                Phase.Encoding => "转换图像",
+                Phase.Mapping => "整理映射",
+                Phase.Verifying => "校验新纹理包",
+                Phase.Restoring => "核对原图",
+                _ => "保存纹理包"
+            };
+            string counter = msg.Total == 0 ? $"{msg.Current:N0} 张" : $"{msg.Current:N0} / {msg.Total:N0}";
+            if (msg.Skipped > 0) counter += $"  ·  跳过 {msg.Skipped:N0}";
+            State(text, msg.Path.Length == 0 ? "正在处理…" : msg.Path, counter,
+                  msg.Total == 0 ? null : 100.0 * msg.Current / msg.Total, busy: true);
+        });
+
+    private void Buttons(bool running, bool complete = false)
+    {
+        bool library = selection?.Gallery != null;
+        bool showOpen = complete || library;
+        bool available = selection?.State == PackState.Available;
+        CancelButton.Visibility = running ? Visibility.Visible : Visibility.Collapsed;
+        CancelButton.IsEnabled = running;
+        ConvertButton.Visibility = running || showOpen ? Visibility.Collapsed : Visibility.Visible;
+        ConvertButton.IsEnabled = !running && !showOpen && selection?.State is PackState.Available or PackState.Absent &&
+                                  filtered?.Files.Count > 0;
+        ConvertLabel.Text = available ? "重新转换" : "开始转换";
+        SelectAll.IsEnabled = !running && !library && selection?.Files.Count > 0 && selection.State != PackState.Protected;
+        DirectoryList.IsEnabled = !running;
+        OpenButton.Visibility = !running && showOpen ? Visibility.Visible : Visibility.Collapsed;
+        OpenButton.Content = library ? "打开图库目录" : "打开输出目录";
+        RestoreButton.Visibility = !running && available ? Visibility.Visible : Visibility.Collapsed;
+        RestoreButton.ToolTip = "恢复当前文件夹整份纹理包，保留子目录纹理包";
+        ChildrenButton.IsEnabled = !running;
+    }
+
+    private void Reset()
+    {
+        selection = filtered = null;
+        alternative = null;
+        chosen.Clear();
+        ScopeLink.Visibility = ChildrenButton.Visibility = Visibility.Collapsed;
+        DirectoryList.ItemsSource = null;
+        Choices.Visibility = Visibility.Collapsed;
+        Summary.Visibility = Visibility.Collapsed;
+        SelectAll.IsChecked = true;
+        Hint.Visibility = string.IsNullOrWhiteSpace(SourceFolder.Text) ? Visibility.Visible : Visibility.Collapsed;
+        CompactPath.Visibility = Visibility.Collapsed;
+        SourceFolder.ToolTip = OutputPath.ToolTip = null;
+        CountValue.Text = SizeValue.Text = OutputPath.Text = "—";
+        CountLabel.Text = "图片数量";
+        SizeLabel.Text = "原图大小";
+        Instruction.Text = "请先退出 FM27。转换会保留原图和 config.xml。";
+        State("", "");
+        ClearPreview("选定文件夹后预览转换效果");
+        Buttons(false);
+    }
+
+    private void FillGroups()
+    {
+        if (selection == null || selection.Gallery != null) return;
+        bool all = SelectAll.IsChecked == true;
+        bool allowed = selection.State is PackState.Absent or PackState.Available;
+        bool duplicate = selection.Groups.Any(g => g.Key == "本层 PNG");
+        DirectoryList.ItemsSource = selection.Groups.Select(g =>
+        {
+            string title = duplicate && g.Key == "." ? "本层 *.png" : g.Title;
+            return new Option(g.Key, title, $"{title} · {g.Count:N0} 张 · {Size(g.Bytes)}",
+                g.Count > 0 && (all || chosen.Contains(g.Key)), allowed && !all && g.Count > 0, GroupChanged);
+        }).ToArray();
+        Choices.Visibility = selection.Groups.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ShowSummary(Selection input)
+    {
+        Summary.Visibility = input.Files.Count > 0 || input.Gallery != null ? Visibility.Visible : Visibility.Collapsed;
+        OutputPath.ToolTip = input.Gallery == null ? input.Destination : input.ActiveDirectory;
+        SourceFolder.ToolTip = input.Root;
+        RefreshPath();
+        ChildrenButton.Visibility = input.Children.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (input.Children.Length > 0)
+        {
+            ChildrenButton.Content = $"有 {input.Children.Length:N0} 个下级目录含独立纹理包   ›";
+        }
+        FillGroups();
+        ApplyChoice();
+    }
+
+    private void ApplyChoice(string? selected = null, string? previewPath = null)
+    {
+        if (selection == null) return;
+        filtered = selection.Filter(SelectAll.IsChecked == true ? null : chosen);
+        Buttons(false);
+        if (selection.Gallery is Library library)
+        {
+            Instruction.Text = "本机专用图库仅供查看。原图已移除，不能转换或恢复。";
+            SizeLabel.Text = "图库大小";
+            CountValue.Text = $"{library.Entries.Count:N0} 张";
+            SizeValue.Text = Size(library.Size);
+            State("", "");
+            _ = ShowPhoto();
+            return;
+        }
+        CountLabel.Text = SelectAll.IsChecked == true ? "图片数量" : "已选图片";
+        CountValue.Text = $"{filtered.Files.Count:N0} 张";
+        SizeValue.Text = Size(filtered.SourceSize);
+        if (selection.State == PackState.Protected)
+        {
+            State("保留同名目录", "含有无法识别的文件，请另选文件夹。");
+            ClearPreview("此目录受保护");
+            return;
+        }
+        if (selection.Files.Count == 0)
+        {
+            State("", "未找到 PNG，请检查路径。");
+            ClearPreview("暂无可预览的图片");
+            return;
+        }
+        if (filtered.Files.Count == 0)
+        {
+            State("", "勾选上方目录，或打开全选。");
+            ClearPreview("尚未选择图片");
+            return;
+        }
+        State("", selection.Installed == PackLayout.Legacy ? "重新转换将升级本目录的旧版纹理包。" :
+            selection.State == PackState.Available ? "校验通过后替换本目录的整份纹理包。" : "");
+        int start = previewPath != null ? filtered.Files.FindIndex(f => f.Path == previewPath)
+            : selected == null ? 0 : filtered.Files.FindIndex(f => f.Group == selected);
+        _ = ShowPhoto(Math.Max(0, start));
+    }
+
+    private void SelectionModeChanged(object sender, RoutedEventArgs e)
+    {
+        if (selection == null) return;
+        FillGroups();
+        ApplyChoice();
+    }
+
+    private void GroupChanged(Option option)
+    {
+        if (option.Checked) chosen.Add(option.Key);
+        else chosen.Remove(option.Key);
+        ApplyChoice(option.Checked ? option.Key : null);
+    }
+
+    private async Task ScanAsync(bool now)
+    {
+        active?.Cancel();
+        using var current = new CancellationTokenSource();
+        active = current;
+        Reset();
+        string path = SourceFolder.Text.Trim().Trim('"');
+        try
+        {
+            if (path.Length == 0) return;
+            if (!now) await Task.Delay(260, current.Token);
+            path = Path.GetFullPath(path);
+            Buttons(true);
+            State("正在扫描", path, busy: true);
+            var other = await Task.Run(() => GraphicsFolder.Alternative(path));
+            current.Token.ThrowIfCancellationRequested();
+            if (other != null)
+            {
+                alternative = other;
+                ScopeLink.Content = Path.GetFileName(other).Equals("faces", StringComparison.OrdinalIgnoreCase)
+                    ? "仅头像" : "全部图像";
+                ScopeLink.ToolTip = other;
+                ScopeLink.Visibility = Visibility.Visible;
+            }
+            var updates = Updates(current);
+            var result = await Task.Run(() => Archive.Scan(path, current.Token, updates));
+            current.Token.ThrowIfCancellationRequested();
+            selection = result;
+            ShowSummary(result);
+        }
+        catch (OperationCanceledException) when (current.IsCancellationRequested)
+        {
+            if (current == active) State("扫描已取消", "重新选择文件夹或按 Enter 键再次扫描。");
+        }
+        catch (Exception error)
+        {
+            if (current == active) ShowFailure(error);
+        }
+        finally { End(current); }
+    }
+
+    private async void Start(object sender, RoutedEventArgs e)
+    {
+        if (active != null || selection == null || !ConvertButton.IsEnabled || dialog != null) return;
+        if (Program.GameRunning() &&
+            !await Ask("FM27 正在运行", "建议先退出游戏，避免文件占用。", "仍要继续")) return;
+        if (selection.State == PackState.Available && (SelectAll.IsChecked != true || selection.Installed == PackLayout.Legacy) &&
+            !await Ask(selection.Installed == PackLayout.Legacy ? "升级当前目录的旧版纹理包？" : "替换当前目录的整份纹理包？",
+                "新纹理包只包含这次勾选的 PNG。校验通过后将移除下面这份旧包，原图和子目录中的纹理包保持不变。",
+                "继续转换", selection.ActiveDirectory)) return;
+        using var current = Begin(false);
+        var timer = Stopwatch.StartNew();
+        var updates = Updates(current);
+        string source = selection.Root;
+        var installed = selection.Installed;
+        var groups = SelectAll.IsChecked == true ? null : new HashSet<string>(chosen, StringComparer.OrdinalIgnoreCase);
+        bool AcceptPartial(List<Issue> issues) => Dispatcher.InvokeAsync(() =>
+            Ask($"有 {issues.Count:N0} 张图片无法转换", $"新纹理包会跳过这些图片，包括 {issues[0].Path}。取消将保留原纹理包。",
+                "仍然替换")).Task.Unwrap().GetAwaiter().GetResult();
+        bool complete = false;
+        try
+        {
+            var (scanned, result) = await Task.Run(() =>
+            {
+                var latest = Archive.Scan(source, current.Token, updates);
+                if (installed != latest.Installed) throw new ForeignPackException(source);
+                return (latest, Archive.Convert(latest.Filter(groups), current.Token, updates, AcceptPartial));
+            });
+            if (result.Published)
+            {
+                complete = true;
+                selection = scanned with { State = PackState.Available, Installed = PackLayout.Current };
+                FillGroups();
+                ApplyChoice(previewPath: pair?.Path);
+                string message = $"转换后大小 {Size(result.OutputBytes)}，用时 {timer.Elapsed.TotalSeconds:0.0} 秒。重启 FM27 后生效。";
+                State("转换完成", message, $"成功 {result.Converted:N0} · 跳过 {result.Skipped.Count:N0}", details: Describe(result));
+                Reveal(StatusText);
+            }
+            else State("未生成新纹理包", result.Converted == 0 ? "没有可转换的图片，原文件保持不变。" : "原纹理包已保留。",
+                       details: Describe(result));
+        }
+        catch (OperationCanceledException) when (current.IsCancellationRequested)
+        {
+            State("转换已取消", "未替换已有纹理包，原图保持不变。");
+        }
+        catch (Exception error) { ShowFailure(error); }
+        finally { End(current, complete); }
+    }
+
+    private async void RestorePack(object sender, RoutedEventArgs e)
+    {
+        if (active != null || selection?.State != PackState.Available || dialog != null) return;
+        string children = selection.Children.Length == 0 ? "" : $"\n另有 {selection.Children.Length} 份子目录纹理包，仍会独立生效。";
+        if (!await Ask("恢复当前文件夹的原版图像？",
+            "退出 FM27 后继续。将移除下面这份完整纹理包，保留所有 PNG、XML 和子目录纹理包。勾选范围不影响恢复。" +
+            children, "恢复原版", selection.ActiveDirectory)) return;
+        using var current = Begin(true);
+        var updates = Updates(current);
+        string root = selection.Root;
+        try
+        {
+            var result = await Task.Run(() => Archive.Restore(root, current.Token, updates, selection.Installed));
+            selection = selection with { State = PackState.Absent, Installed = null };
+            State("已恢复原版", $"已移除含 {result.Count:N0} 张图片的纹理包，原图和 XML 未改动。" + children,
+                details: result.RetainedPack == null ? "" : "旧纹理包仍占用空间：" + result.RetainedPack);
+            Reveal(StatusText);
+        }
+        catch (OperationCanceledException) when (current.IsCancellationRequested)
+        {
+            State("恢复已取消", "纹理包和原图都未改变。");
+        }
+        catch (Exception error) { ShowFailure(error); }
+        finally { End(current); }
+    }
+
+    private CancellationTokenSource Begin(bool restoring)
+    {
+        var current = new CancellationTokenSource();
+        active = current;
+        converting = true;
+        restoreRunning = restoring;
+        ScopeLink.IsEnabled = SourceFolder.IsEnabled = BrowseButton.IsEnabled = false;
+        Buttons(true);
+        State(restoring ? "正在核对原图" : "正在准备转换", selection!.Root, busy: true);
+        return current;
+    }
+
+    private static string Describe(Outcome outcome)
+    {
+        var details = new StringBuilder();
+        if (outcome.RetainedPack != null) details.AppendLine($"原纹理包仍占用空间：{outcome.RetainedPack}");
+        foreach (var issue in outcome.Skipped)
+        {
+            string reason = issue.Error switch
+            {
+                "UnauthorizedAccessException" => "没有读取权限",
+                "FileNotFoundException" or "DirectoryNotFoundException" => "文件已移动或删除",
+                _ => "PNG 无法解码或数据校验失败"
+            };
+            details.AppendLine($"{issue.Path}  ·  {reason}");
+        }
+        foreach (string path in outcome.Normalized) details.AppendLine($"{path}  ·  已在内存中校正 PNG 校验值，原图未修改");
+        return details.ToString().TrimEnd();
+    }
+
+    private void ShowChildren(object sender, RoutedEventArgs e)
+    {
+        if (selection == null) return;
+        var menu = new ContextMenu { PlacementTarget = ChildrenButton };
+        foreach (var child in selection.Children)
+        {
+            var item = new MenuItem { Header = new TextBlock { Text = child }, Tag = Path.Combine(selection.Root, child) };
+            item.Click += (_, _) => SetPath((string)item.Tag);
+            menu.Items.Add(item);
+        }
+        menu.IsOpen = true;
+    }
+
+    private void ShowDetails(object sender, RoutedEventArgs e) => _ = Ask("处理明细", "", null, notes);
+
+    private async Task<bool> Ask(string heading, string body, string? action = null, string details = "")
+    {
+        if (dialog != null || closing) return false;
+        var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog = pending;
+        previousFocus = Keyboard.FocusedElement;
+        Body.IsEnabled = Footer.IsEnabled = StatusPanel.IsEnabled = false;
+        DialogTitle.Text = heading;
+        DialogBody.Text = body;
+        DialogBody.Visibility = body.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        DialogReject.Visibility = action == null ? Visibility.Collapsed : Visibility.Visible;
+        DialogAccept.Content = action ?? "关闭";
+        Details.Text = details;
+        Details.Visibility = details.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        Reveal(DialogOverlay);
+        (action == null ? DialogAccept : DialogReject).Focus();
+        bool result = await pending.Task;
+        DialogOverlay.Visibility = Visibility.Collapsed;
+        Body.IsEnabled = Footer.IsEnabled = StatusPanel.IsEnabled = true;
+        dialog = null;
+        if (previousFocus != null) Keyboard.Focus(previousFocus);
+        return result;
+    }
+
+    private void Accept(object sender, RoutedEventArgs e) => dialog?.TrySetResult(true);
+    private void Reject(object sender, RoutedEventArgs e) => dialog?.TrySetResult(false);
+    private void Cancel(object sender, RoutedEventArgs e) => Stop();
+    private void Exit(object sender, RoutedEventArgs e) => Close();
+
+    private void Stop()
+    {
+        active?.Cancel();
+        CancelButton.IsEnabled = false;
+        StatusText.Text = "正在取消…";
+    }
+
+    private void End(CancellationTokenSource current, bool complete = false)
+    {
+        if (current != active) return;
+        active = null;
+        converting = restoreRunning = false;
+        ScopeLink.IsEnabled = SourceFolder.IsEnabled = BrowseButton.IsEnabled = true;
+        Buttons(false, complete);
+        if (closing) Dispatcher.InvokeAsync(Close);
+    }
+
+    private void OnClosing(object? sender, CancelEventArgs e)
+    {
+        preview?.Cancel();
+        closing = true;
+        dialog?.TrySetResult(false);
+        if (active == null) return;
+        e.Cancel = true;
+        Stop();
+    }
+
+    private void Open(object sender, RoutedEventArgs e)
+    {
+        if (selection != null && Directory.Exists(selection.ActiveDirectory))
+            Process.Start(new ProcessStartInfo(selection.ActiveDirectory) { UseShellExecute = true });
+    }
+}

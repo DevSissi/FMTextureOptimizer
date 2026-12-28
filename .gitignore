@@ -1,0 +1,5 @@
+**/bin/
+**/obj/
+/plugin/native/
+/.scratch/
+/release/
