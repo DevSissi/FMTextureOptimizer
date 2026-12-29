@@ -37,8 +37,8 @@
     <Reference Include="SI.Core" HintPath="$(Interop)/SI.Core.dll" Private="false" />
     <Reference Include="Unity.ResourceManager" HintPath="$(Interop)/Unity.ResourceManager.dll" Private="false" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(Interop)/UnityEngine.CoreModule.dll" Private="false" />
-    <Compile Include="SharePlugin.cs;TextureDirectoryIndex.cs;TextureArchive.cs;Bc3Texture.cs;ConfigLoader.cs" />
-    <Compile Include="../shared/TextureMappings.cs" Link="TextureMappings.cs" />
+    <Compile Include="*.cs" />
+    <Compile Include="../shared/*.cs" Link="%(Filename)%(Extension)" />
     <Reference Include="SI.Addressables" HintPath="$(Interop)/SI.Addressables.dll" Private="false" />
     <None Include="native/libzstd.dll;native/LICENSE.zstd.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
