@@ -23,11 +23,10 @@ internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Conve
             token.ThrowIfCancellationRequested();
             try
             {
-                var png = File.ReadAllBytes(System.IO.Path.Combine(input.Root, item.Path));
-                var result = encoder.Encode(png, token);
+                var bytes = File.ReadAllBytes(System.IO.Path.Combine(input.Root, item.Path));
+                var result = encoder.Encode(bytes, token, out var original);
                 token.ThrowIfCancellationRequested();
-                using var source = new MemoryStream(png, false);
-                var original = Read(source);
+                if (!original.IsFrozen) original.Freeze();
                 var converted = Decode(result, original.PixelWidth, original.PixelHeight);
                 return new(item.Path, original, converted, result.Payload.Length, index);
             }

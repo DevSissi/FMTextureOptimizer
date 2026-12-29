@@ -32,7 +32,8 @@ foreach ($lib in 'BepInEx','Il2CppInterop','HarmonyX','Harmony') {
     $name = "LICENSE.$lib.txt"
     $files["$target/licenses/$name"] = Join-Path $PSScriptRoot "player-licenses/$name"
 }
-foreach ($notice in 'LICENSE.zstd', 'LICENSE.BCnEncoder', 'LICENSE.CommunityToolkit',
+foreach ($notice in 'LICENSE.zstd', 'LICENSE.webp', 'PATENTS.webp', 'LICENSE.imazen',
+         'LICENSE.BCnEncoder', 'LICENSE.CommunityToolkit',
          'LICENSE.dotnet', 'LICENSE.WindowsDesktop', 'THIRD-PARTY-NOTICES.dotnet',
          'THIRD-PARTY-NOTICES.CommunityToolkit', 'THIRD-PARTY-NOTICES.winforms', 'THIRD-PARTY-NOTICES.wpf') {
     $files["$target/licenses/converter/$notice.txt"] = Join-Path $converter "licenses/$notice.txt"

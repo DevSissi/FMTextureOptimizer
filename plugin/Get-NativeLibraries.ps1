@@ -25,6 +25,16 @@ function Get-VerifiedLibraryFiles([string] $Uri, [string] $Digest, [string[]] $M
     }
 }
 
-# 固定 Zstd 官方发布包，校验归档后只提取 Windows x64 的运行库。
+# 固定官方发布包与已核对 NuGet 目录摘要的运行时包，仅提取运行所需的三份 x64 库。
 Get-VerifiedLibraryFiles 'https://github.com/meta/zstd/releases/download/v1.6.0/zstd-v1.6.0-win64.zip' 'D1B4337932739F4DCA65C9E98517D1DC6724D6F378DFFF2EBB0EAD81B9E6D4F2' @('zstd-v1.6.0-win64/dll/libzstd.dll')
-Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/meta/zstd/v1.6.0/LICENSE' @download -OutFile (Join-Path $dest 'LICENSE.zstd.txt')
+Get-VerifiedLibraryFiles 'https://api.nuget.org/v3-flatcontainer/imazen.webp.nativeruntime.win-x64/1.6.1/imazen.webp.nativeruntime.win-x64.1.6.1.nupkg' '32DF07F31F18B5F4E35409A73621D776D97761F4B601CBBBDC4EFBACB6AB62F6' @('runtimes/win-x64/native/libwebp.dll', 'runtimes/win-x64/native/libsharpyuv.dll')
+
+$notices = @{
+    'LICENSE.zstd.txt' = 'https://raw.githubusercontent.com/meta/zstd/v1.6.0/LICENSE'
+    'LICENSE.webp.txt' = 'https://raw.githubusercontent.com/webmproject/libwebp/v1.6.0/COPYING'
+    'PATENTS.webp.txt' = 'https://raw.githubusercontent.com/webmproject/libwebp/v1.6.0/PATENTS'
+    'LICENSE.imazen.txt' = 'https://raw.githubusercontent.com/imazen/libwebp-net/main/LICENSE.txt'
+}
+foreach ($notice in $notices.GetEnumerator()) {
+    Invoke-WebRequest -Uri $notice.Value @download -OutFile (Join-Path $dest $notice.Key)
+}
