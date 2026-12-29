@@ -124,13 +124,13 @@
             <DockPanel>
                 <Button x:Name="ScopeLink" Style="{StaticResource Link}" DockPanel.Dock="Right" Visibility="Collapsed"
                         AutomationProperties.AutomationId="ScopeLink" Click="SwitchScope"/>
-                <TextBlock Text="PNG 文件夹" VerticalAlignment="Center"/>
+                <TextBlock Text="图包文件夹" VerticalAlignment="Center"/>
             </DockPanel>
             <DockPanel Margin="0,6,0,0">
                 <Button x:Name="BrowseButton" AutomationProperties.AutomationId="BrowseButton" DockPanel.Dock="Right" Width="96"
                         Style="{StaticResource Action}" Content="浏览…" ToolTip="选择文件夹  Ctrl+O" Margin="10,0,0,0" Click="Browse"/>
                 <Grid MinHeight="34">
-                    <TextBox x:Name="SourceFolder" AutomationProperties.AutomationId="SourceFolder" AutomationProperties.Name="PNG 文件夹路径"
+                    <TextBox x:Name="SourceFolder" AutomationProperties.AutomationId="SourceFolder" AutomationProperties.Name="图包文件夹路径"
                              VerticalContentAlignment="Center" Padding="9,4" CaretBrush="{StaticResource Accent}" FontSize="14"
                              TextChanged="OnSourceChanged" KeyDown="OnPathKey" GotKeyboardFocus="PathFocus" LostKeyboardFocus="PathFocus"/>
                     <TextBlock x:Name="Hint" Margin="11,0" IsHitTestVisible="False" Style="{StaticResource Note}" Text="粘贴路径，或拖入图包文件夹"/>
@@ -159,7 +159,7 @@
                 </ScrollViewer>
             </DockPanel>
             <TextBlock x:Name="Instruction" Style="{StaticResource Note}" Margin="0,8,0,0" TextWrapping="Wrap"
-                       Text="请先退出 FM27。转换会保留原图和 config.xml。"/>
+                       Text="支持 PNG、JPEG 和 WebP。请先退出 FM27，转换会保留原图和 XML。"/>
             <Button x:Name="ChildrenButton" Click="ShowChildren" Visibility="Collapsed" HorizontalAlignment="Left"
                     Style="{StaticResource Link}" Margin="0,4,0,0"/>
             <Border x:Name="Summary" BorderThickness="0,1,0,0" BorderBrush="#20000000" Margin="0,15,0,0" Padding="0,16,0,0" Visibility="Collapsed">

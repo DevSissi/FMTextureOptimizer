@@ -3,7 +3,7 @@
     <Configurations>Debug;Release;ReleaseShare</Configurations>
     <TargetFramework>net6.0</TargetFramework>
     <LangVersion>11.0</LangVersion>
-    <Version>1.2.0</Version>
+    <Version>1.3.0</Version>
     <Product>FM Texture Optimizer</Product>
     <AssemblyName>FMTextureOptimizer</AssemblyName>
     <RootNamespace>FMTextureOptimizer</RootNamespace>

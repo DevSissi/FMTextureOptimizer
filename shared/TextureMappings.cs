@@ -2,17 +2,28 @@
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Xml;
 
 namespace FMTextureOptimizer;
 
-// 每张成功转换的图片记录原件属性。各 XML 独立成组，只有覆盖完整的组才允许替代游戏的目录解析。
+// 索引负责定位纹理块。映射表保存图像与 FM 资源地址的关系，恢复原版前还用它核对所需的 XML。
 internal sealed class TextureMappings
 {
-    private const string Header = "kind\tpath\tlength\tmodifiedUtc\tcount";
+    internal const string Header = "kind\tpath\tlength\tmodifiedUtc\tcount";
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly Dictionary<string, Stamp> images = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Config> configs = new(StringComparer.OrdinalIgnoreCase);
+    internal IEnumerable<KeyValuePair<string, Config>> Configurations => configs;
+    internal int ConfigCount => configs.Count;
+    internal bool Portable { get; }
+
+    private TextureMappings(int version) => Portable = version == 2;
+
+    internal static bool IsImage(string path) =>
+        path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".jfif", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase);
 
     internal readonly record struct Stamp(long Length, long Ticks)
     {
@@ -23,138 +34,47 @@ internal sealed class TextureMappings
         }
     }
 
-    internal readonly record struct Map(string From, string To);
+    internal readonly record struct Map(string Source, string To);
     internal sealed class Config
     {
         internal readonly Stamp Stamp;
         internal readonly List<Map> Rows;
-        internal Config(Stamp stamp, List<Map> rows) => (Stamp, Rows) = (stamp, rows);
-    }
-    internal int ConfigCount => configs.Count;
+        internal readonly bool Complete;
 
-    internal bool IsCurrent(string png) => images.TryGetValue(png, out var expected) && Stamp.Read(png) == expected;
+        internal Config(Stamp stamp, List<Map> rows, bool complete) =>
+            (Stamp, Rows, Complete) = (stamp, rows, complete);
+    }
+
+    // 导入的独立纹理没有原件时间戳。其他文件只在原件确实被换过时回退到 FM。
+    internal bool IsCurrent(string path)
+    {
+        if (!images.TryGetValue(path, out var stamp)) return false;
+        if (stamp.Length == 0) return true;
+        var source = new FileInfo(path);
+        return source.Exists ? source.Length == stamp.Length && source.LastWriteTimeUtc.Ticks == stamp.Ticks : Portable;
+    }
 
     internal bool TryConfig(string path, out Config config) =>
-        configs.TryGetValue(path, out config) && Stamp.Read(path) == config.Stamp;
+        configs.TryGetValue(path, out config) && config.Complete && Stamp.Read(path) == config.Stamp;
+
+    internal static bool HasExtraLists(string directory) =>
+        File.Exists(Path.Combine(directory, "comp_id_list.xml")) ||
+        File.Exists(Path.Combine(directory, "club_id_list.xml"));
 
     private static string FullPath(string root, string relative)
     {
-        if (relative.Length == 0 || Path.IsPathRooted(relative) || relative.Contains('\\') ||
+        if (relative.Length == 0 || Path.IsPathRooted(relative) || relative.Contains('\\') || relative.Contains(':') ||
             relative.Split('/').Any(part => part is "" or "." or ".."))
             throw new InvalidDataException("Invalid relative path in mapping index.");
         return Path.GetFullPath(relative, root);
     }
 
-    private static HashSet<string> IndexPaths(string root, string directory, CancellationToken token)
+    // 映射行以图像行的序号引用路径，避免把同一条长路径常驻多次。旧版映射只支持同目录的 PNG。
+    internal static TextureMappings Load(string root, string directory, int version, int imageCount,
+                                        Func<string, string> indexed, CancellationToken token)
     {
-        var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using var input = new StreamReader(Path.Combine(directory, "index.tsv"), Utf8);
-        if (input.ReadLine() != "path\twidth\theight\toffset\tlength")
-            throw new InvalidDataException("Unexpected image index columns.");
-        while (input.ReadLine() is string line)
-        {
-            token.ThrowIfCancellationRequested();
-            int split = line.IndexOf('\t');
-            if (split < 1 || !line[..split].EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
-                !files.Add(FullPath(root, line[..split])))
-                throw new InvalidDataException("Invalid image index path.");
-        }
-        return files;
-    }
-
-    internal static void Write(string root, string packDirectory, CancellationToken token)
-    {
-        var files = IndexPaths(root, packDirectory, token);
-        var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using var writer = new StreamWriter(Path.Combine(packDirectory, "mappings.tsv"), false, Utf8);
-        writer.WriteLine(Header);
-        foreach (var path in files)
-        {
-            token.ThrowIfCancellationRequested();
-            folders.Add(Path.GetDirectoryName(path));
-            var stamp = Stamp.Read(path);
-            string name = Path.GetRelativePath(root, path).Replace('\\', '/');
-            writer.WriteLine(FormattableString.Invariant($"png\t{name}\t{stamp.Length}\t{stamp.Ticks}\t0"));
-        }
-
-        int count = 0;
-        foreach (var folder in folders)
-        {
-            token.ThrowIfCancellationRequested();
-            string config = Path.Combine(folder, "config.xml");
-            if (!File.Exists(config) || HasExtraLists(folder)) continue;
-            var group = ReadXml(config, files, token);
-            if (group == null) continue;
-            string name = Path.GetRelativePath(root, config).Replace('\\', '/');
-            writer.WriteLine(FormattableString.Invariant($"xml\t{name}\t{group.Stamp.Length}\t{group.Stamp.Ticks}\t{group.Rows.Count}"));
-            foreach (var row in group.Rows)
-            {
-                token.ThrowIfCancellationRequested();
-                writer.WriteLine($"map\t{row.From}\t{row.To}");
-            }
-            count++;
-        }
-        writer.WriteLine(FormattableString.Invariant($"end\t{files.Count}\t{count}"));
-    }
-
-    // FM 还会合并这两份旧式名单，不能用一份 config.xml 的优化包替代它们。
-    internal static bool HasExtraLists(string directory) =>
-        File.Exists(Path.Combine(directory, "comp_id_list.xml")) ||
-        File.Exists(Path.Combine(directory, "club_id_list.xml"));
-
-    private static bool ValidRecord(string from, string to) =>
-        !string.IsNullOrWhiteSpace(from) && !string.IsNullOrWhiteSpace(to) &&
-        from.IndexOfAny(Path.GetInvalidFileNameChars()) < 0 && !from.Contains('\\') &&
-        !from.Any(char.IsControl) && !to.Any(char.IsControl);
-
-    private static Config ReadXml(string path, HashSet<string> files, CancellationToken token)
-    {
-        try
-        {
-            var stamp = Stamp.Read(path);
-            var rows = new List<Map>();
-            string directory = Path.GetDirectoryName(path);
-            using var xml = XmlReader.Create(path, new XmlReaderSettings
-            {
-                IgnoreComments = true, IgnoreWhitespace = true, XmlResolver = null
-            });
-            bool maps = false;
-            while (xml.Read())
-            {
-                token.ThrowIfCancellationRequested();
-                if (xml.NodeType != XmlNodeType.Element) continue;
-                if (xml.Depth == 0 && xml.Name == "record") continue;
-                if (xml.Depth == 1 && xml.Name == "boolean") continue;
-                if (xml.Depth == 1 && xml.Name == "list" && xml.GetAttribute("id") == "maps" && !maps)
-                {
-                    maps = true;
-                    continue;
-                }
-                if (!maps || xml.Depth != 2 || xml.Name != "record") return null;
-                string from = xml.GetAttribute("from"), to = xml.GetAttribute("to");
-                if (!ValidRecord(from, to) || !files.Contains(Path.Combine(directory, from + ".png"))) return null;
-                rows.Add(new(from, to));
-            }
-            return rows.Count > 0 && Stamp.Read(path) == stamp ? new(stamp, rows) : null;
-        }
-        catch (Exception error) when (error is XmlException or IOException or UnauthorizedAccessException)
-        {
-            // 无法解析的 XML 交给 FM，保留其他图包的转换结果和本目录可用的纹理优化包。
-            return null;
-        }
-    }
-
-    internal static void Verify(string root, string packDirectory, CancellationToken token)
-    {
-        var files = IndexPaths(root, packDirectory, token);
-        _ = Load(root, packDirectory, files.Count, files.Contains, token);
-    }
-
-    // 校验只依赖包内索引，允许源文件变动后重转或移除已有优化包。
-    internal static TextureMappings Load(string root, string directory, int imageCount,
-                                       Func<string, bool> inIndex, CancellationToken token)
-    {
-        var result = new TextureMappings();
+        var result = new TextureMappings(version);
+        var imagesByNumber = new List<string>();
         string file = Path.Combine(directory, "mappings.tsv");
         if (!File.Exists(file)) file = Path.Combine(directory, "maps.tsv");
         using var input = new StreamReader(file, Utf8);
@@ -168,14 +88,24 @@ internal sealed class TextureMappings
                 cols[2] == result.ConfigCount.ToString(CultureInfo.InvariantCulture) && input.ReadLine() == null)
                 return result;
             if (cols.Length != 5 ||
-                !long.TryParse(cols[2], NumberStyles.None, CultureInfo.InvariantCulture, out long length) || length <= 0 ||
+                !long.TryParse(cols[2], NumberStyles.None, CultureInfo.InvariantCulture, out long length) ||
                 !long.TryParse(cols[3], NumberStyles.None, CultureInfo.InvariantCulture, out long ticks) || ticks > DateTime.MaxValue.Ticks ||
                 !int.TryParse(cols[4], NumberStyles.None, CultureInfo.InvariantCulture, out int count))
                 throw new InvalidDataException("Invalid mapping index row.");
             string path = FullPath(root, cols[1]);
             var stamp = new Stamp(length, ticks);
-            if (cols[0] == "png" && count == 0 && inIndex(path) && result.images.TryAdd(path, stamp)) continue;
-            if (cols[0] != "xml" || count == 0 || Path.GetFileName(path) != "config.xml")
+            if (cols[0] == (result.Portable ? "image" : "png"))
+            {
+                string source = indexed(path);
+                if (source == null || count != 0 || (length == 0 && (!result.Portable || ticks != 0)) ||
+                    !result.images.TryAdd(source, stamp))
+                    throw new InvalidDataException("Invalid image stamp.");
+                if (result.Portable) imagesByNumber.Add(source);
+                continue;
+            }
+            bool complete = cols[0] == "xml";
+            if ((!complete && (!result.Portable || cols[0] != "partial")) || length == 0 ||
+                (!result.Portable && count == 0) || !Path.GetFileName(path).Equals("config.xml", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Invalid mapping index entry.");
             var rows = new List<Map>();
             string folder = Path.GetDirectoryName(path);
@@ -183,12 +113,28 @@ internal sealed class TextureMappings
             {
                 token.ThrowIfCancellationRequested();
                 var map = input.ReadLine()?.Split('\t');
-                if (map == null || map.Length != 3 || map[0] != "map" || !ValidRecord(map[1], map[2]) ||
-                    !result.images.ContainsKey(Path.Combine(folder, map[1] + ".png")))
-                    throw new InvalidDataException("Missing image for mapping.");
-                rows.Add(new(map[1], map[2]));
+                if (map == null || map.Length != 3 || map[0] != "map" ||
+                    string.IsNullOrWhiteSpace(map[2]) || map[2].Any(char.IsControl))
+                    throw new InvalidDataException("Invalid mapping.");
+                string source;
+                if (result.Portable)
+                {
+                    if (!int.TryParse(map[1], NumberStyles.None, CultureInfo.InvariantCulture, out int pos) ||
+                        (uint)pos >= (uint)imagesByNumber.Count)
+                        throw new InvalidDataException("Image number out of range.");
+                    source = imagesByNumber[pos];
+                }
+                else
+                {
+                    if (string.IsNullOrWhiteSpace(map[1]) || map[1].IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                        throw new InvalidDataException("Invalid original file name.");
+                    source = indexed(Path.Combine(folder, map[1] + ".png"));
+                    if (source == null || !result.images.ContainsKey(source))
+                        throw new InvalidDataException("Missing image for mapping.");
+                }
+                rows.Add(new(source, map[2]));
             }
-            if (!result.configs.TryAdd(path, new(stamp, rows)))
+            if (!result.configs.TryAdd(path, new(stamp, rows, complete)))
                 throw new InvalidDataException("Duplicate mapping configuration.");
         }
         throw new InvalidDataException("Incomplete mapping index.");

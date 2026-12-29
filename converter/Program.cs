@@ -52,7 +52,7 @@ internal static class Program
             // 旧脚本仍可按之前的两个属性名读取大小与未能清理的路径。
             Console.WriteLine(JsonSerializer.Serialize(new
             {
-                outcome.Destination, outcome.Converted, outcome.SourceBytes, outcome.OutputBytes,
+                outcome.Destination, outcome.Converted, outcome.Preserved, outcome.SourceBytes, outcome.OutputBytes,
                 outcome.Skipped, outcome.Normalized, outcome.Published, outcome.RetainedPack,
                 CacheBytes = outcome.OutputBytes, RetainedCache = outcome.RetainedPack
             }));

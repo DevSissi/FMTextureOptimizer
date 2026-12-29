@@ -48,7 +48,7 @@ internal class TextureArchive : IDisposable
         }
     }
 
-    internal TextureArchive(string directory, string graphics, string kind = "bc3zstd", bool allowJpg = false)
+    internal TextureArchive(string directory, string graphics, string kind = "bc3zstd")
     {
         Kind = kind;
         string prefix = Path.GetFullPath(graphics);
@@ -66,8 +66,7 @@ internal class TextureArchive : IDisposable
                 throw new InvalidDataException("Invalid image index row.");
             string path = Path.GetFullPath(cols[0], prefix);
             if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-                !(path.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
-                  (allowJpg && path.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase))))
+                !TextureMappings.IsImage(path))
                 throw new InvalidDataException("Invalid graphics path: " + cols[0]);
             int width = int.Parse(cols[1], CultureInfo.InvariantCulture);
             int height = int.Parse(cols[2], CultureInfo.InvariantCulture);

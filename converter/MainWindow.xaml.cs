@@ -22,7 +22,7 @@ public partial class MainWindow : Window
     private IInputElement? previousFocus;
     private readonly HashSet<string> chosen = new(StringComparer.OrdinalIgnoreCase);
 
-    // 使用“.”区分根目录文件与恰好也叫“本层 PNG”的实际文件夹。
+    // 使用“.”区分根目录文件与恰好也叫“本层图片”的实际文件夹。
     private record Option(string Key, string Title, string Hint, bool Initial, bool Enabled, Action<Option> Changed)
     {
         public string Id => "Group." + Key;
@@ -148,7 +148,7 @@ public partial class MainWindow : Window
         {
             PackConflictException => "当前目录同时有新旧两份纹理包。请将其中一份移出图包目录后再试。",
             ForeignPackException => "同名目录不是可替换的纹理包，已保留所有文件。",
-            MissingOriginalException => "原图缺失或无法读取，原纹理包已保留。",
+            MissingOriginalException => "缺少原图或 XML，无法安全回退。已保留当前纹理包，请查看处理明细。",
             DirectoryNotFoundException => "找不到这个文件夹，请检查路径。",
             UnauthorizedAccessException => "无法访问文件夹或其中的文件，请检查是否可读写。",
             DllNotFoundException or BadImageFormatException => "运行库加载失败，请重新完整解压 Windows x64 发行包。",
@@ -196,7 +196,8 @@ public partial class MainWindow : Window
         OpenButton.Visibility = !running && showOpen ? Visibility.Visible : Visibility.Collapsed;
         OpenButton.Content = library ? "打开图库目录" : "打开输出目录";
         RestoreButton.Visibility = !running && available ? Visibility.Visible : Visibility.Collapsed;
-        RestoreButton.ToolTip = "恢复当前文件夹整份纹理包，保留子目录纹理包";
+        RestoreButton.IsEnabled = selection?.ArchivedGroups.Count == 0;
+        RestoreButton.ToolTip = RestoreButton.IsEnabled ? "移除当前目录的纹理包，保留所有原件" : "有图包缺少原图，无法恢复原版";
         ChildrenButton.IsEnabled = !running;
     }
 
@@ -216,7 +217,7 @@ public partial class MainWindow : Window
         CountValue.Text = SizeValue.Text = OutputPath.Text = "—";
         CountLabel.Text = "图片数量";
         SizeLabel.Text = "原图大小";
-        Instruction.Text = "请先退出 FM27。转换会保留原图和 config.xml。";
+        Instruction.Text = "支持 PNG、JPEG 和 WebP。请先退出 FM27，转换会保留原图和 XML。";
         State("", "");
         ClearPreview("选定文件夹后预览转换效果");
         Buttons(false);
@@ -227,10 +228,10 @@ public partial class MainWindow : Window
         if (selection == null || selection.Gallery != null) return;
         bool all = SelectAll.IsChecked == true;
         bool allowed = selection.State is PackState.Absent or PackState.Available;
-        bool duplicate = selection.Groups.Any(g => g.Key == "本层 PNG");
+        bool duplicate = selection.Groups.Any(g => g.Key == "本层图片");
         DirectoryList.ItemsSource = selection.Groups.Select(g =>
         {
-            string title = duplicate && g.Key == "." ? "本层 *.png" : g.Title;
+            string title = duplicate && g.Key == "." ? "当前目录的图片" : g.Title;
             return new Option(g.Key, title, $"{title} · {g.Count:N0} 张 · {Size(g.Bytes)}",
                 g.Count > 0 && (all || chosen.Contains(g.Key)), allowed && !all && g.Count > 0, GroupChanged);
         }).ToArray();
@@ -259,7 +260,7 @@ public partial class MainWindow : Window
         Buttons(false);
         if (selection.Gallery is Library library)
         {
-            Instruction.Text = "本机专用图库仅供查看。原图已移除，不能转换或恢复。";
+            Instruction.Text = "当前只有纹理包可供预览。原件不完整，无法恢复原版。";
             SizeLabel.Text = "图库大小";
             CountValue.Text = $"{library.Entries.Count:N0} 张";
             SizeValue.Text = Size(library.Size);
@@ -268,6 +269,8 @@ public partial class MainWindow : Window
             return;
         }
         CountLabel.Text = SelectAll.IsChecked == true ? "图片数量" : "已选图片";
+        if (selection.ArchivedGroups.Count > 0)
+            Instruction.Text = $"自动保留 {string.Join("、", selection.ArchivedGroups)} 中已打包的图片。缺少原图，暂时无法恢复原版。";
         CountValue.Text = $"{filtered.Files.Count:N0} 张";
         SizeValue.Text = Size(filtered.SourceSize);
         if (selection.State == PackState.Protected)
@@ -278,7 +281,7 @@ public partial class MainWindow : Window
         }
         if (selection.Files.Count == 0)
         {
-            State("", "未找到 PNG，请检查路径。");
+            State("", "未找到 PNG、JPEG 或 WebP 图片，请检查路径。");
             ClearPreview("暂无可预览的图片");
             return;
         }
@@ -357,7 +360,7 @@ public partial class MainWindow : Window
             !await Ask("FM27 正在运行", "建议先退出游戏，避免文件占用。", "仍要继续")) return;
         if (selection.State == PackState.Available && (SelectAll.IsChecked != true || selection.Installed == PackLayout.Legacy) &&
             !await Ask(selection.Installed == PackLayout.Legacy ? "升级当前目录的旧版纹理包？" : "替换当前目录的整份纹理包？",
-                "新纹理包只包含这次勾选的 PNG。校验通过后将移除下面这份旧包，原图和子目录中的纹理包保持不变。",
+                "新纹理包包含这次勾选的图片。已无原图的整组会保留。校验通过后只替换下面这份纹理包，原图和 XML 保持不变。",
                 "继续转换", selection.ActiveDirectory)) return;
         using var current = Begin(false);
         var timer = Stopwatch.StartNew();
@@ -383,7 +386,8 @@ public partial class MainWindow : Window
                 selection = scanned with { State = PackState.Available, Installed = PackLayout.Current };
                 FillGroups();
                 ApplyChoice(previewPath: pair?.Path);
-                string message = $"转换后大小 {Size(result.OutputBytes)}，用时 {timer.Elapsed.TotalSeconds:0.0} 秒。重启 FM27 后生效。";
+                string message = $"纹理包大小 {Size(result.OutputBytes)}，用时 {timer.Elapsed.TotalSeconds:0.0} 秒。重启 FM27 后生效。";
+                if (result.Preserved > 0) message = $"已保留 {result.Preserved:N0} 张旧图。" + message;
                 State("转换完成", message, $"成功 {result.Converted:N0} · 跳过 {result.Skipped.Count:N0}", details: Describe(result));
                 Reveal(StatusText);
             }
@@ -403,7 +407,7 @@ public partial class MainWindow : Window
         if (active != null || selection?.State != PackState.Available || dialog != null) return;
         string children = selection.Children.Length == 0 ? "" : $"\n另有 {selection.Children.Length} 份子目录纹理包，仍会独立生效。";
         if (!await Ask("恢复当前文件夹的原版图像？",
-            "退出 FM27 后继续。将移除下面这份完整纹理包，保留所有 PNG、XML 和子目录纹理包。勾选范围不影响恢复。" +
+            "退出 FM27 后继续。将移除下面这份完整纹理包，保留所有原图、XML 和子目录纹理包。勾选范围不影响恢复。" +
             children, "恢复原版", selection.ActiveDirectory)) return;
         using var current = Begin(true);
         var updates = Updates(current);
@@ -446,11 +450,13 @@ public partial class MainWindow : Window
             {
                 "UnauthorizedAccessException" => "没有读取权限",
                 "FileNotFoundException" or "DirectoryNotFoundException" => "文件已移动或删除",
-                _ => "PNG 无法解码或数据校验失败"
+                string e when e.StartsWith("WebP decoder unavailable", StringComparison.Ordinal) => "缺少 WebP 所需的 Visual C++ x64 运行库",
+                "Animated WebP is not supported." => "不支持动态 WebP",
+                _ => "无法解码图片或数据校验失败"
             };
             details.AppendLine($"{issue.Path}  ·  {reason}");
         }
-        foreach (string path in outcome.Normalized) details.AppendLine($"{path}  ·  已在内存中校正 PNG 校验值，原图未修改");
+        foreach (string path in outcome.Normalized) details.AppendLine($"{path}  ·  已在内存中兼容处理，原图未修改");
         return details.ToString().TrimEnd();
     }
 

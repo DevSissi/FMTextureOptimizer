@@ -12,13 +12,14 @@ internal record JobProgress(Phase Phase, int Current, int Total, string Path = "
 internal record Input(string Path, long Size, string Group);
 internal record SourceGroup(string Key, int Count, long Bytes)
 {
-    internal string Title => Key == "." ? "本层 PNG" : Key;
+    internal string Title => Key == "." ? "本层图片" : Key;
 }
 internal record Selection(string Root, List<Input> Files, SourceGroup[] Groups, PackState State, PackLayout? Installed, string[] Children, Library? Gallery)
 {
     internal long SourceSize => Files.Sum(item => item.Size);
     internal string Destination => PackLayout.Current.At(Root);
     internal string ActiveDirectory => (Installed ?? PackLayout.Current).At(Root);
+    internal HashSet<string> ArchivedGroups { get; init; } = new(StringComparer.OrdinalIgnoreCase);
 
     internal Selection Filter(IReadOnlySet<string>? chosen)
     {
@@ -32,12 +33,12 @@ internal record Selection(string Root, List<Input> Files, SourceGroup[] Groups, 
 
 internal record Issue(string Path, string Error);
 internal record Outcome(string Destination, int Converted, long SourceBytes, long OutputBytes,
-    List<Issue> Skipped, List<string> Normalized, bool Published, string? RetainedPack = null);
+    List<Issue> Skipped, List<string> Normalized, bool Published, string? RetainedPack = null, int Preserved = 0);
 internal sealed class ForeignPackException(string directory, Exception? inner = null)
     : Exception($"Unrecognized texture pack: {directory}", inner);
 internal sealed class PackConflictException(string root)
     : Exception($"Both new and legacy texture packs exist in {root}. Keep only one active pack.");
-internal sealed class MissingOriginalException(string file) : Exception($"Original PNG unavailable: {file}");
+internal sealed class MissingOriginalException(string file) : Exception($"Original image or XML unavailable: {file}");
 internal record Manifest(string Format, int Version, string Codec, int ImageCount, string[] Selection, bool Complete);
 
 internal sealed record PackLayout(string Folder, string Data, string Mappings, string Format)
@@ -62,7 +63,7 @@ internal sealed record PackLayout(string Folder, string Data, string Mappings, s
          name.EndsWith(".old", StringComparison.OrdinalIgnoreCase));
 }
 
-// 仅替换经过校验的独立纹理包目录。PNG、config.xml 和相对目录结构在整个过程中都是只读的。
+// 仅替换经过校验的独立纹理包目录。原图、config.xml 和相对目录结构在整个过程中都是只读的。
 internal static class Archive
 {
     private const string Header = "path\twidth\theight\toffset\tlength";
@@ -108,7 +109,7 @@ internal static class Archive
                     directories.TryAdd(key, default);
                     Visit(child, key);
                 }
-                else if (entry is FileInfo file && file.Extension.Equals(".png", StringComparison.OrdinalIgnoreCase))
+                else if (entry is FileInfo file && TextureMappings.IsImage(file.Name))
                 {
                     string path = Path.GetRelativePath(root, file.FullName).Replace('\\', '/');
                     names.Add(new(path, file.Length, group));
@@ -133,14 +134,23 @@ internal static class Archive
             .OrderBy(g => g.Key == ".").ThenBy(g => g.Key, StringComparer.OrdinalIgnoreCase).ToArray();
         children.Sort(StringComparer.OrdinalIgnoreCase);
         var layout = PackLayout.Find(root);
-        var state = layout == null ? PackState.Absent : Inspect(root, layout);
+        Manifest? manifest = null;
+        var state = layout == null ? PackState.Absent : Inspect(root, layout, out manifest);
         Library? gallery = null;
+        var archived = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (manifest is { Version: 2 })
+        {
+            archived.UnionWith(manifest.Selection);
+            archived.ExceptWith(groups.Where(g => g.Count > 0).Select(g => g.Key));
+            if (names.Count == 0) state = PackState.SourceFree;
+        }
         if (state == PackState.SourceFree)
         {
-            gallery = Library.Open(root, layout!, token);
+            gallery = Library.Open(root, layout!, token, manifest);
             if (gallery == null) state = PackState.Protected;
         }
-        return new(root, names, groups, state, layout, children.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), gallery);
+        return new(root, names, groups, state, layout, children.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), gallery)
+            { ArchivedGroups = archived };
     }
 
     internal static Outcome Convert(Selection input, CancellationToken token, IProgress<JobProgress>? progress,
@@ -149,10 +159,15 @@ internal static class Archive
         string target = input.Destination;
         var previous = input.Installed;
         if (input.State is PackState.Protected or PackState.SourceFree) throw new ForeignPackException(input.ActiveDirectory);
-        if (input.Files.Count == 0) throw new InvalidOperationException("No PNG files found.");
+        if (input.Files.Count == 0) throw new InvalidOperationException("No supported images found.");
+        TextureMappings? previousMaps = null;
         if (previous != null)
         {
-            try { Verify(input.ActiveDirectory, previous, token, progress, Phase.PriorPack, requireOriginals: true); }
+            try
+            {
+                previousMaps = Verify(input.ActiveDirectory, previous, token, progress, Phase.PriorPack,
+                    requireOriginals: true, keep: input.ArchivedGroups).Maps;
+            }
             catch (Exception ex) when (ex is IOException or InvalidDataException or DecoderFallbackException)
             {
                 throw new ForeignPackException(input.ActiveDirectory, ex);
@@ -166,24 +181,34 @@ internal static class Archive
         Directory.CreateDirectory(staging);
         try
         {
-            Write(input, staging, skipped, corrected, token, progress);
+            var archived = Write(input, staging, skipped, corrected, token, progress);
             int count = input.Files.Count - skipped.Count;
             if (count == 0)
                 return new(target, 0, input.SourceSize, 0, skipped, corrected, false);
             progress?.Report(new(Phase.Mapping, 0, 0, "", skipped.Count));
-            TextureMappings.Write(input.Root, staging, token);
-            var manifest = new Manifest(PackLayout.Current.Format, 1, "bc3zstd", count,
-                input.Groups.Where(g => g.Count > 0).Select(g => g.Key).ToArray(), true);
+            var preserved = previousMaps?.Configurations.Where(pair =>
+                input.ArchivedGroups.Contains(Group(input.Root, pair.Key)) ||
+                pair.Value.Rows.Any(row => archived.Contains(row.Source)))
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+            if (preserved != null && preserved.Values.Any(group => group.Rows.Any(row => !archived.Contains(row.Source))))
+                throw new MissingOriginalException("Shared configuration refers to both archived and available images.");
+            MappingBuilder.Write(input.Root, staging, token, preserved, archived);
+            int total = count + archived.Count;
+            // 整个目录都是坏图时没有可保留的压缩帧，不能在下次扫描时把它误判成无原图目录。
+            var excluded = skipped.Select(item => item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var groups = input.Files.Where(item => !excluded.Contains(item.Path)).Select(item => item.Group)
+                .Concat(input.ArchivedGroups).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            var manifest = new Manifest(PackLayout.Current.Format, 2, "bc3zstd", total, groups, true);
             File.WriteAllText(Path.Combine(staging, ManifestName), JsonSerializer.Serialize(manifest, Json), Utf8);
-            var verified = Verify(staging, PackLayout.Current, token, progress, Phase.Verifying, count);
-            if (verified.Count != count) throw new InvalidDataException("Archive record count mismatch.");
+            var verified = Verify(staging, PackLayout.Current, token, progress, Phase.Verifying, total);
+            if (verified.Count != total) throw new InvalidDataException("Archive record count mismatch.");
             token.ThrowIfCancellationRequested();
             if (previous != null && skipped.Count != 0 && !acceptPartial(skipped))
                 return new(target, count, input.SourceSize, verified.Bytes, skipped, corrected, false);
             token.ThrowIfCancellationRequested();
             progress?.Report(new(Phase.Publishing, count, count, "", skipped.Count));
             string? retained = Publish(input, staging, batch + ".old");
-            return new(target, count, input.SourceSize, verified.Bytes, skipped, corrected, true, retained);
+            return new(target, count, input.SourceSize, verified.Bytes, skipped, corrected, true, retained, archived.Count);
         }
         finally
         {
@@ -191,7 +216,14 @@ internal static class Archive
         }
     }
 
-    private static void Write(Selection input, string staging, List<Issue> skipped, List<string> corrected,
+    private static string Group(string root, string source)
+    {
+        string name = Path.GetRelativePath(root, source);
+        int pos = name.IndexOf(Path.DirectorySeparatorChar);
+        return pos < 0 ? "." : name[..pos];
+    }
+
+    private static HashSet<string> Write(Selection input, string staging, List<Issue> skipped, List<string> corrected,
                               CancellationToken token, IProgress<JobProgress>? progress)
     {
         int jobs = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
@@ -200,6 +232,28 @@ internal static class Archive
         using var data = new FileStream(Path.Combine(staging, PackLayout.Current.Data), FileMode.CreateNew, FileAccess.Write);
         using var index = new StreamWriter(Path.Combine(staging, IndexName), false, Utf8);
         index.WriteLine(Header);
+        var archived = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (input.ArchivedGroups.Count > 0)
+        {
+            // 已经没有任何原图的整组只能原样保留。直接复制压缩帧，避免再次有损编码。
+            using var old = File.OpenRead(Path.Combine(input.ActiveDirectory, input.Installed!.Data));
+            byte[] buffer = [];
+            foreach (string line in File.ReadLines(Path.Combine(input.ActiveDirectory, IndexName)).Skip(1))
+            {
+                token.ThrowIfCancellationRequested();
+                var fields = line.Split('\t');
+                string path = Path.GetFullPath(fields[0], input.Root);
+                if (!input.ArchivedGroups.Contains(Group(input.Root, path))) continue;
+                archived.Add(path);
+                old.Position = long.Parse(fields[3], CultureInfo.InvariantCulture);
+                int length = int.Parse(fields[4], CultureInfo.InvariantCulture);
+                if (length > buffer.Length) buffer = new byte[length];
+                old.ReadExactly(buffer.AsSpan(0, length));
+                fields[3] = data.Position.ToString(CultureInfo.InvariantCulture);
+                index.WriteLine(string.Join('\t', fields));
+                data.Write(buffer, 0, length);
+            }
+        }
         var timer = Stopwatch.StartNew();
         int processed = 0;
         // 每个小批次并行压图，按排序后的路径顺序写入。写盘失败由整次操作处理。
@@ -212,8 +266,8 @@ internal static class Archive
                 string path = group[i].Path;
                 try
                 {
-                    var png = File.ReadAllBytes(Path.Combine(input.Root, path));
-                    encoded[i] = workers.Value!.Encode(png, token);
+                    var bytes = File.ReadAllBytes(Path.Combine(input.Root, path));
+                    encoded[i] = workers.Value!.Encode(bytes, token);
                 }
                 catch (BadImageException ex) { errors[i] = ex.Message; }
                 catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException)
@@ -243,18 +297,20 @@ internal static class Archive
                 }
             }
         }
+        return archived;
     }
 
     internal static (int Count, long Bytes) VerifyInstalled(string directory, CancellationToken token)
     {
         string root = Path.GetFullPath(directory);
         var layout = PackLayout.Find(root) ?? throw new ForeignPackException(root);
-        return Verify(layout.At(root), layout, token);
+        var result = Verify(layout.At(root), layout, token);
+        return (result.Count, result.Bytes);
     }
 
-    private static (int Count, long Bytes) Verify(string folder, PackLayout layout, CancellationToken token,
+    private static (int Count, long Bytes, TextureMappings? Maps) Verify(string folder, PackLayout layout, CancellationToken token,
         IProgress<JobProgress>? progress = null, Phase phase = Phase.Verifying, int expected = 0,
-        bool requireOriginals = false)
+        bool requireOriginals = false, HashSet<string>? keep = null)
     {
         var manifest = RequireKnownFiles(folder, layout);
         string root = Directory.GetParent(folder)!.FullName;
@@ -271,7 +327,7 @@ internal static class Archive
             token.ThrowIfCancellationRequested();
             var cols = line.Split('\t');
             if (cols.Length != 5 || Path.IsPathRooted(cols[0]) || cols[0].Contains('\\') || cols[0].Contains(':') ||
-                !cols[0].EndsWith(".png", StringComparison.OrdinalIgnoreCase) ||
+                !TextureMappings.IsImage(cols[0]) ||
                 cols[0].Split('/').Any(x => x is "" or ".." or ".") || !names.Add(cols[0]) ||
                 !int.TryParse(cols[1], NumberStyles.None, CultureInfo.InvariantCulture, out int w) ||
                 !int.TryParse(cols[2], NumberStyles.None, CultureInfo.InvariantCulture, out int h) ||
@@ -280,7 +336,7 @@ internal static class Archive
                 offset != data.Position || length <= 0 || length > data.Length - offset)
                 throw new InvalidDataException($"Invalid texture entry at line {names.Count + 1}.");
             int size = PortraitEncoder.ChainLength(w, h);
-            if (requireOriginals)
+            if (requireOriginals && keep?.Contains(Group(root, Path.Combine(root, cols[0]))) != true)
             {
                 var original = new FileInfo(Path.Combine(root, cols[0]));
                 if (!original.Exists || original.Length == 0)
@@ -289,9 +345,7 @@ internal static class Archive
                 {
                     try
                     {
-                        var png = File.ReadAllBytes(original.FullName);
-                        if (!PngCompatibility.HasSignature(png)) throw new MissingOriginalException(cols[0]);
-                        PngCompatibility.Validate(png);
+                        PortraitEncoder.ValidateSource(File.ReadAllBytes(original.FullName));
                     }
                     catch (BadImageException) { throw new MissingOriginalException(cols[0]); }
                 }
@@ -309,21 +363,34 @@ internal static class Archive
         if (names.Count == 0 || data.Position != data.Length)
             throw new InvalidDataException("Empty texture pack or unindexed data.");
         long bytes = data.Length + new FileInfo(map).Length;
+        TextureMappings? maps = null;
         if (manifest != null)
         {
             if (manifest.ImageCount != names.Count) throw new InvalidDataException("Manifest count mismatch.");
-            TextureMappings.Verify(root, folder, token);
+            maps = TextureMappings.Load(root, folder, manifest.Version, names.Count,
+                path => names.Contains(Path.GetRelativePath(root, path).Replace('\\', '/')) ? path : null!, token);
+            if (requireOriginals)
+            {
+                foreach (var (config, _) in maps.Configurations)
+                {
+                    if (keep?.Contains(Group(root, config)) == true) continue;
+                    var original = new FileInfo(config);
+                    if (!original.Exists || original.Length == 0)
+                        throw new MissingOriginalException(Path.GetRelativePath(root, config));
+                }
+            }
             bytes += new FileInfo(Path.Combine(folder, ManifestName)).Length + new FileInfo(Path.Combine(folder, layout.Mappings)).Length;
         }
-        return (names.Count, bytes);
+        return (names.Count, bytes, maps);
     }
 
-    private static PackState Inspect(string root, PackLayout layout)
+    private static PackState Inspect(string root, PackLayout layout, out Manifest? manifest)
     {
+        manifest = null;
         string target = layout.At(root);
         if (!Directory.Exists(target)) return PackState.Protected;
         if (File.Exists(Path.Combine(target, "approved.tsv"))) return PackState.SourceFree;
-        try { RequireKnownFiles(target, layout); }
+        try { manifest = RequireKnownFiles(target, layout); }
         catch (Exception e) when (e is ForeignPackException or IOException or UnauthorizedAccessException)
         {
             return PackState.Protected;
@@ -351,7 +418,7 @@ internal static class Archive
         Manifest? manifest;
         try { manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllText(Path.Combine(folder, ManifestName)), Json); }
         catch (JsonException ex) { throw new ForeignPackException(folder, ex); }
-        if (manifest?.Format != layout.Format || manifest is not { Codec: "bc3zstd", Version: 1, Complete: true, ImageCount: > 0, Selection.Length: > 0 })
+        if (manifest?.Format != layout.Format || manifest is not { Codec: "bc3zstd", Version: 1 or 2, Complete: true, ImageCount: > 0, Selection.Length: > 0 })
             throw new ForeignPackException(folder);
         return manifest;
     }

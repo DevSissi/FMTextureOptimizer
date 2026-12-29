@@ -11,7 +11,7 @@ using Object = UnityEngine.Object;
 namespace FMTextureOptimizer;
 
 // 保留 FM 的目录发现顺序和资源生命周期，按组复用完整的映射，按需读取纹理。
-[BepInPlugin(Id, "FM Texture Optimizer", "1.2.0")]
+[BepInPlugin(Id, "FM Texture Optimizer", "1.3.0")]
 public sealed class SharePlugin : BasePlugin
 {
     private const string Id = "fm27.facepacklab";
@@ -40,6 +40,8 @@ public sealed class SharePlugin : BasePlugin
             Log.LogInfo("Ready. BC3 + Zstd texture lookup enabled.");
             try
             {
+                hooks.Patch(AccessTools.Method(typeof(EnumerateLocalAssetsOp), nameof(EnumerateLocalAssetsOp.LocateConfigs)),
+                    postfix: new HarmonyMethod(typeof(SharePlugin), nameof(RegisterArchived)));
                 hooks.Patch(AccessTools.Method(typeof(EnumerateLocalAssetsOp), nameof(EnumerateLocalAssetsOp.ParseConfigFolder)),
                     prefix: new HarmonyMethod(typeof(SharePlugin), nameof(Scan)));
                 Log.LogInfo("Optimized configuration lookup enabled.");
@@ -73,8 +75,9 @@ public sealed class SharePlugin : BasePlugin
         {
             string root = __instance.m_baseFolder;
             string folder = Path.GetFullPath(Path.Combine(root, __0 ?? ""));
-            if (!plugin.directories.TryConfig(root, folder, out var archive, out var config)) return true;
-            if (!ConfigLoader.Apply(__instance, folder, archive, config)) return true;
+            if (!plugin.directories.TryConfig(root, folder, out bool defer, out var config)) return true;
+            if (defer) return false;
+            if (!ConfigLoader.Apply(__instance, Path.Combine(folder, "config.xml"), config)) return true;
             if (Interlocked.Increment(ref plugin.mapped) <= 5)
                 plugin.Log.LogInfo($"Configuration hit: {folder} records={config.Rows.Count}");
             return false;
@@ -84,6 +87,33 @@ public sealed class SharePlugin : BasePlugin
             if (Interlocked.Increment(ref plugin.scanErrors) <= 3)
                 plugin.Log.LogWarning($"Original configuration fallback: {__0}. {error.Message}");
             return true;
+        }
+    }
+
+    // 删除源文件夹后游戏不会再调用该目录的 ParseConfigFolder。扫描纹理包所在目录时补齐这些映射。
+    private static void RegisterArchived(EnumerateLocalAssetsOp __instance, string __0)
+    {
+        var plugin = instance;
+        if (plugin == null) return;
+        try
+        {
+            string folder = Path.GetFullPath(Path.Combine(__instance.m_baseFolder, __0 ?? ""));
+            int groups = 0, rows = 0;
+            foreach (var (path, config) in plugin.directories.DeferredConfigs(__instance.m_baseFolder, folder))
+            {
+                var relative = Path.GetRelativePath(__instance.m_baseFolder, Path.GetDirectoryName(path));
+                if (relative != "." && __instance.IsExcluded(relative)) continue;
+                if (!ConfigLoader.Apply(__instance, path, config)) continue;
+                rows += config.Rows.Count;
+                groups++;
+            }
+            if (groups > 0)
+                plugin.Log.LogInfo($"Standalone mappings: {folder} configs={groups} rows={rows}");
+        }
+        catch (Exception error)
+        {
+            if (Interlocked.Increment(ref plugin.scanErrors) <= 3)
+                plugin.Log.LogWarning($"Standalone registration failed: {__0}. {error.Message}");
         }
     }
 
@@ -98,6 +128,7 @@ public sealed class SharePlugin : BasePlugin
             source = __0.Location.InternalId;
             if (!plugin.directories.Locate(source, out var pack, out var image)) return true;
             texture = Bc3Texture.Read(pack, image, out _);
+            source = image.Source;
             texture.name = Path.GetFileNameWithoutExtension(source);
         }
         catch (Exception error)

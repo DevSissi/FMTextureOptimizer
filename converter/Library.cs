@@ -4,7 +4,7 @@ using System.Text;
 
 namespace FMTextureOptimizer.Converter;
 
-// 本机专用图库以索引代替已移除的源 PNG。只保留查图所需的偏移，不长期占用文件句柄。
+// 只有纹理包时直接预览已转换的图。不持有常驻文件句柄，也不提供从 BC3 还原原件的操作。
 internal sealed class Library
 {
     internal record Entry(string Path, int Width, int Height, long Offset, int Length);
@@ -13,12 +13,14 @@ internal sealed class Library
     internal long Size { get; }
     internal int Additional { get; }
 
-    private Library(string directory, PackLayout layout, CancellationToken token)
+    private Library(string directory, PackLayout layout, CancellationToken token, Manifest? manifest)
     {
         var folder = new DirectoryInfo(directory);
         var items = folder.GetFileSystemInfos();
-        var expected = new HashSet<string>([layout.Data, "index.tsv", "approved.tsv"], StringComparer.Ordinal);
-        if ((folder.Attributes & FileAttributes.ReparsePoint) != 0 || items.Length != 3 ||
+        var expected = new HashSet<string>([layout.Data, "index.tsv"], StringComparer.Ordinal);
+        if (manifest == null) expected.Add("approved.tsv");
+        else expected.UnionWith([layout.Mappings, "manifest.json"]);
+        if ((folder.Attributes & FileAttributes.ReparsePoint) != 0 || items.Length != expected.Count ||
             items.Any(item => item is not FileInfo || (item.Attributes & FileAttributes.ReparsePoint) != 0 ||
                               !expected.Remove(item.Name)))
             throw new ForeignPackException(directory);
@@ -33,9 +35,10 @@ internal sealed class Library
         {
             token.ThrowIfCancellationRequested();
             var fields = line.Split('\t');
-            if (fields.Length != 5 || !fields[0].StartsWith("faces/", StringComparison.OrdinalIgnoreCase) ||
-                !fields[0].EndsWith(".png", StringComparison.OrdinalIgnoreCase) || !paths.Add(fields[0]) ||
-                fields[0].Contains('\\') || fields[0].Split('/').Contains("..") ||
+            if (fields.Length != 5 || (manifest == null && (!fields[0].StartsWith("faces/", StringComparison.OrdinalIgnoreCase) ||
+                !fields[0].EndsWith(".png", StringComparison.OrdinalIgnoreCase))) ||
+                !TextureMappings.IsImage(fields[0]) || !paths.Add(fields[0]) || fields[0].Contains(':') ||
+                fields[0].Contains('\\') || fields[0].Split('/').Any(part => part is "" or "." or "..") ||
                 !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out int w) ||
                 !int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out int h) ||
                 !long.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out long off) ||
@@ -47,6 +50,11 @@ internal sealed class Library
             cursor += len;
         }
         if (Entries.Count == 0 || cursor != total) throw new InvalidDataException("Library size mismatch.");
+        if (manifest != null)
+        {
+            if (Entries.Count != manifest.ImageCount) throw new InvalidDataException("Manifest count mismatch.");
+            return;
+        }
         using var supplemental = File.OpenText(Path.Combine(directory, "approved.tsv"));
         if (supplemental.ReadLine() != "path\tuid")
             throw new InvalidDataException("Unexpected library map header.");
@@ -64,9 +72,9 @@ internal sealed class Library
         Additional = ids.Count;
     }
 
-    internal static Library? Open(string root, PackLayout layout, CancellationToken token)
+    internal static Library? Open(string root, PackLayout layout, CancellationToken token, Manifest? manifest)
     {
-        try { return new Library(layout.At(root), layout, token); }
+        try { return new Library(layout.At(root), layout, token, manifest); }
         catch (Exception error) when (error is ForeignPackException or IOException or
                                        InvalidDataException or UnauthorizedAccessException or OverflowException)
         {
