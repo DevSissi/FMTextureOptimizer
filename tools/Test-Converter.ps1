@@ -70,6 +70,12 @@ try {
     Assert-ConvertedSet @($names[0])
     Invoke-ConverterTest @('--convert', $folder)
     Assert-ConvertedSet $names
+    foreach ($name in $names) {
+        if (![Linq.Enumerable]::SequenceEqual[byte]($source, [IO.File]::ReadAllBytes((Join-Path $folder $name)))) {
+            throw "Converting must preserve originals: $name"
+        }
+    }
+    if ([IO.File]::ReadAllText($config) -cne $xml) { throw 'Conversion changed a configuration.' }
 
     if (!$legacy -and (Get-Content -LiteralPath "$pack\manifest.json" -Raw | ConvertFrom-Json).version -eq 2) {
         # 两个文件的基本名相同，但其子目录和所属的 FM 资源都不同。

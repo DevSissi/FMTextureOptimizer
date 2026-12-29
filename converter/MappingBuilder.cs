@@ -10,10 +10,11 @@ internal static class MappingBuilder
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
 
-    internal static void Write(string root, string staging, CancellationToken token,
+    internal static void Write(string root, string staging, CancellationToken token, List<Input> inputs,
         IReadOnlyDictionary<string, Config>? retained = null, ISet<string>? archived = null)
     {
         var sources = new Dictionary<string, int>(Names);
+        var scanned = inputs.ToDictionary(item => item.Path, Names);
         var stems = new Dictionary<string, string>(Names);
         var folders = new HashSet<string>(Names);
         using var writer = new StreamWriter(Path.Combine(staging, "mappings.tsv"), false, new UTF8Encoding(false));
@@ -29,8 +30,9 @@ internal static class MappingBuilder
             Stamp stamp = default;
             if (archived == null || !archived.Contains(path))
             {
-                stamp = Stamp.Read(path);
-                if (stamp.Length == 0) throw new MissingOriginalException(name);
+                // 批量编码可能持续很久，结束时重新取时间戳会把中途换入的新文件误认为待删原件。
+                var original = scanned[name];
+                stamp = new(original.Size, original.ModifiedUtc);
                 string? folder = Path.GetDirectoryName(path);
                 while (folder != null && folders.Add(folder) && !Names.Equals(root, folder))
                     folder = Path.GetDirectoryName(folder);

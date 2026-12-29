@@ -11,7 +11,7 @@ using Object = UnityEngine.Object;
 namespace FMTextureOptimizer;
 
 // 保留 FM 的目录发现顺序和资源生命周期，按组复用完整的映射，按需读取纹理。
-[BepInPlugin(Id, "FM Texture Optimizer", "1.3.0")]
+[BepInPlugin(Id, "FM Texture Optimizer", "1.3.1")]
 public sealed class SharePlugin : BasePlugin
 {
     private const string Id = "fm27.facepacklab";

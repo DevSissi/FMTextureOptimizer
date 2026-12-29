@@ -6,10 +6,10 @@ using System.Text.Json;
 
 namespace FMTextureOptimizer.Converter;
 
-internal enum Phase { Scanning, PriorPack, Encoding, Mapping, Verifying, Publishing, Restoring }
+internal enum Phase { Scanning, PriorPack, Encoding, Mapping, Verifying, Publishing, Restoring, CheckingOriginals, DeletingOriginals }
 internal enum PackState { Absent, Protected, SourceFree, Available }
 internal record JobProgress(Phase Phase, int Current, int Total, string Path = "", int Skipped = 0);
-internal record Input(string Path, long Size, string Group);
+internal record Input(string Path, long Size, string Group, long ModifiedUtc, bool Linked);
 internal record SourceGroup(string Key, int Count, long Bytes)
 {
     internal string Title => Key == "." ? "本层图片" : Key;
@@ -20,6 +20,9 @@ internal record Selection(string Root, List<Input> Files, SourceGroup[] Groups, 
     internal string Destination => PackLayout.Current.At(Root);
     internal string ActiveDirectory => (Installed ?? PackLayout.Current).At(Root);
     internal HashSet<string> ArchivedGroups { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+    internal bool OriginalsMissing { get; init; }
+    internal bool Portable { get; init; }
+    internal bool CanRestore => State == PackState.Available && !OriginalsMissing && ArchivedGroups.Count == 0;
 
     internal Selection Filter(IReadOnlySet<string>? chosen)
     {
@@ -88,11 +91,13 @@ internal static class Archive
         var clock = Stopwatch.StartNew();
         var ancestors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void Visit(DirectoryInfo folder, string group)
+        void Visit(DirectoryInfo folder, string group, bool linked)
         {
             token.ThrowIfCancellationRequested();
             // 文件夹联接可以指向实际图包，只有目标回到祖先时才会形成递归环。
-            var resolved = folder.ResolveLinkTarget(true)?.FullName ?? folder.FullName;
+            var target = folder.ResolveLinkTarget(true);
+            linked |= target != null;
+            var resolved = target?.FullName ?? folder.FullName;
             if (!ancestors.Add(resolved)) throw new IOException($"Directory cycle: {folder.FullName}");
             foreach (var entry in folder.EnumerateFileSystemInfos())
             {
@@ -107,12 +112,13 @@ internal static class Archive
                     }
                     string key = group == "." ? child.Name : group;
                     directories.TryAdd(key, default);
-                    Visit(child, key);
+                    Visit(child, key, linked);
                 }
                 else if (entry is FileInfo file && TextureMappings.IsImage(file.Name))
                 {
                     string path = Path.GetRelativePath(root, file.FullName).Replace('\\', '/');
-                    names.Add(new(path, file.Length, group));
+                    names.Add(new(path, file.Length, group, file.LastWriteTimeUtc.Ticks,
+                        linked || (file.Attributes & FileAttributes.ReparsePoint) != 0));
                     var summary = directories.GetValueOrDefault(group);
                     directories[group] = (summary.Count + 1, summary.Bytes + file.Length);
                     if (clock.ElapsedMilliseconds >= 120)
@@ -125,7 +131,7 @@ internal static class Archive
             ancestors.Remove(resolved);
         }
 
-        Visit(new DirectoryInfo(root), ".");
+        Visit(new DirectoryInfo(root), ".", false);
         names.Sort((a, b) => StringComparer.OrdinalIgnoreCase.Compare(a.Path, b.Path));
         for (int i = 1; i < names.Count; i++)
             if (StringComparer.OrdinalIgnoreCase.Equals(names[i - 1].Path, names[i].Path))
@@ -149,8 +155,36 @@ internal static class Archive
             gallery = Library.Open(root, layout!, token, manifest);
             if (gallery == null) state = PackState.Protected;
         }
+        bool missing = state == PackState.SourceFree || archived.Count != 0 ||
+            state == PackState.Available && !OriginalsPresent(root, layout!, names, token);
         return new(root, names, groups, state, layout, children.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(), gallery)
-            { ArchivedGroups = archived };
+            { ArchivedGroups = archived, OriginalsMissing = missing, Portable = manifest is { Version: 2 } };
+    }
+
+    // 扫描时只读轻量索引。即使同一目录中只少一张原图，也要停用整包恢复。
+    private static bool OriginalsPresent(string root, PackLayout layout, List<Input> files, CancellationToken token)
+    {
+        var names = files.Where(f => f.Size > 0).Select(f => f.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        string folder = layout.At(root);
+        foreach (string line in File.ReadLines(Path.Combine(folder, IndexName), Utf8).Skip(1))
+        {
+            token.ThrowIfCancellationRequested();
+            int tab = line.IndexOf('\t');
+            if (tab < 1 || !names.Contains(line[..tab])) return false;
+        }
+        string mappings = Path.Combine(folder, layout.Mappings);
+        if (!File.Exists(mappings)) return true;
+        foreach (string line in File.ReadLines(mappings, Utf8))
+        {
+            token.ThrowIfCancellationRequested();
+            if (!line.StartsWith("xml\t", StringComparison.Ordinal) && !line.StartsWith("partial\t", StringComparison.Ordinal)) continue;
+            var fields = line.Split('\t');
+            if (fields.Length != 5 || Path.IsPathRooted(fields[1]) || fields[1].Contains(':') ||
+                fields[1].Contains('\\') || fields[1].Split('/').Contains("..")) return false;
+            var xml = new FileInfo(Path.Combine(root, fields[1]));
+            if (!xml.Exists || xml.Length == 0) return false;
+        }
+        return true;
     }
 
     internal static Outcome Convert(Selection input, CancellationToken token, IProgress<JobProgress>? progress,
@@ -192,7 +226,7 @@ internal static class Archive
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
             if (preserved != null && preserved.Values.Any(group => group.Rows.Any(row => !archived.Contains(row.Source))))
                 throw new MissingOriginalException("Shared configuration refers to both archived and available images.");
-            MappingBuilder.Write(input.Root, staging, token, preserved, archived);
+            MappingBuilder.Write(input.Root, staging, token, input.Files, preserved, archived);
             int total = count + archived.Count;
             // 整个目录都是坏图时没有可保留的压缩帧，不能在下次扫描时把它误判成无原图目录。
             var excluded = skipped.Select(item => item.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -306,6 +340,17 @@ internal static class Archive
         var layout = PackLayout.Find(root) ?? throw new ForeignPackException(root);
         var result = Verify(layout.At(root), layout, token);
         return (result.Count, result.Bytes);
+    }
+
+    internal static TextureMappings VerifyForRemoval(Selection selection, CancellationToken token, IProgress<JobProgress> progress)
+    {
+        string folder = selection.ActiveDirectory;
+        if (selection.State != PackState.Available || !selection.Portable ||
+            PackLayout.Find(selection.Root) != PackLayout.Current)
+            throw new ForeignPackException(folder);
+        var verified = Verify(folder, PackLayout.Current, token, progress, Phase.CheckingOriginals);
+        if (verified.Maps is not { Portable: true }) throw new ForeignPackException(folder);
+        return verified.Maps;
     }
 
     private static (int Count, long Bytes, TextureMappings? Maps) Verify(string folder, PackLayout layout, CancellationToken token,

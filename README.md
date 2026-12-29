@@ -2,7 +2,7 @@
 
 FM Texture Optimizer 为 Windows 版《足球经理 27》预先转换外部图包。转换器将 PNG、JPEG 和静态 WebP 编码成带完整 mip 链的 BC3 纹理，逐张用 Zstd 压缩。游戏插件只读取当前要显示的图片。
 
-**转换不会移动、改名或删除原图和 XML。** 要回到原版，退出游戏，在转换器里选回当初的目录，点“恢复原版”。
+**点击“开始转换”只生成纹理包，原图和 XML 留在原位。** 是否删除原图由你决定。需要回退时请保留原件。
 
 ## 下载与安装
 
@@ -46,8 +46,9 @@ graphics/
 ## 更新与恢复
 
 - **更换图包**后，在原目录重新转换，勾选所有还想加速的目录。同一级只生成一份包。原图完整的目录若未勾选，下次启动就会走游戏原有加载流程。
-- **恢复原版**只移除当前目录的整份转换结果，其他层级的独立纹理包继续生效。只有原件齐全时才能恢复。转换器不提供删除原件的功能。
-- **只剩纹理包**时，1.3.0 新建的四文件包仍能登记已收录且 FM 支持的映射。原图全部缺失的一级目录会在转换其他目录时整组保留。建议保留原始图包，尤其是还要更新、回退或使用其他插件的情况。
+- **恢复原版**只移除当前目录的整份转换结果，其他层级的独立纹理包继续生效。自行删除原图或必需的 XML 后，恢复功能不可用。
+- **删除原图…** 是独立操作。退出游戏，选好范围，检查弹窗里的目录、张数和大小。只有点击“永久删除原图”才会执行，文件不进回收站。XML、纹理包和未转换的图片会保留。用到其他插件或皮肤时，请先确认它们是否需要原图。
+- 1.3.0 起生成的四文件包可以独立登记已收录且 FM 支持的映射。BC3 有损，无法从纹理包还原原始图片。具体的[删除范围和恢复条件](converter/README.md#手动删除原图)见转换器说明。
 
 ## 适用范围
 
@@ -75,7 +76,7 @@ pwsh -File ./tools/Build-PlayerRelease.ps1
 使用自己的样图检查目录筛选、同名资源、重建、校验和恢复。测试使用临时副本。仅提供 `-SamplePng` 也可以运行基础测试。
 
 ```powershell
-pwsh -File ./tools/Test-Converter.ps1 -Converter ./release/v1.3.0/FMTextureOptimizer.Converter.exe -SamplePng ./sample.png -SampleJpeg ./sample.jpg -SampleWebP ./sample.webp
+pwsh -File ./tools/Test-Converter.ps1 -Converter ./release/v1.3.1/FMTextureOptimizer.Converter.exe -SamplePng ./sample.png -SampleJpeg ./sample.jpg -SampleWebP ./sample.webp
 ```
 
 ## 依赖

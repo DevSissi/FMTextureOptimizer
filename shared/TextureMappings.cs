@@ -57,6 +57,9 @@ internal sealed class TextureMappings
     internal bool TryConfig(string path, out Config config) =>
         configs.TryGetValue(path, out config) && config.Complete && Stamp.Read(path) == config.Stamp;
 
+    internal bool MatchesOriginal(string path, Stamp original) =>
+        original.Length > 0 && images.TryGetValue(path, out var stamp) && stamp == original;
+
     internal static bool HasExtraLists(string directory) =>
         File.Exists(Path.Combine(directory, "comp_id_list.xml")) ||
         File.Exists(Path.Combine(directory, "club_id_list.xml"));

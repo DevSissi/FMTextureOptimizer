@@ -141,7 +141,7 @@ public partial class MainWindow : Window
         WorkProgress.Value = percent ?? 0;
     }
 
-    private void ShowFailure(Exception error)
+    private void ShowFailure(Exception error, string? title = null)
     {
         if (error is AggregateException aggregate) error = aggregate.Flatten().InnerExceptions[0];
         string info = error switch
@@ -156,7 +156,9 @@ public partial class MainWindow : Window
             IOException => "文件读写失败，请检查目录或退出游戏后重试。",
             _ => "请检查详细信息后重试。"
         };
-        State(restoreRunning ? "未恢复原版" : converting ? "转换未完成" : "无法扫描",
+        if (error is MissingOriginalException && selection != null)
+            selection = selection with { OriginalsMissing = true };
+        State(title ?? (restoreRunning ? "未恢复原版" : converting ? "转换未完成" : "无法扫描"),
               info, error: true, details: error.Message);
     }
 
@@ -172,6 +174,8 @@ public partial class MainWindow : Window
                 Phase.Mapping => "整理映射",
                 Phase.Verifying => "校验新纹理包",
                 Phase.Restoring => "核对原图",
+                Phase.CheckingOriginals => "校验纹理包",
+                Phase.DeletingOriginals => "正在删除原图",
                 _ => "保存纹理包"
             };
             string counter = msg.Total == 0 ? $"{msg.Current:N0} 张" : $"{msg.Current:N0} / {msg.Total:N0}";
@@ -195,9 +199,11 @@ public partial class MainWindow : Window
         DirectoryList.IsEnabled = !running;
         OpenButton.Visibility = !running && showOpen ? Visibility.Visible : Visibility.Collapsed;
         OpenButton.Content = library ? "打开图库目录" : "打开输出目录";
-        RestoreButton.Visibility = !running && available ? Visibility.Visible : Visibility.Collapsed;
-        RestoreButton.IsEnabled = selection?.ArchivedGroups.Count == 0;
-        RestoreButton.ToolTip = RestoreButton.IsEnabled ? "移除当前目录的纹理包，保留所有原件" : "有图包缺少原图，无法恢复原版";
+        RestoreButton.Visibility = !running && (available || library) ? Visibility.Visible : Visibility.Collapsed;
+        RestoreButton.IsEnabled = selection?.CanRestore == true;
+        RestoreButton.ToolTip = RestoreButton.IsEnabled ? "移除当前目录的纹理包，保留所有原件" : "请先补回缺少的原图和 XML，再重新扫描";
+        DeleteOriginalsButton.Visibility = !running && available && selection?.Portable == true &&
+            filtered?.Files.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ChildrenButton.IsEnabled = !running;
     }
 
@@ -217,7 +223,7 @@ public partial class MainWindow : Window
         CountValue.Text = SizeValue.Text = OutputPath.Text = "—";
         CountLabel.Text = "图片数量";
         SizeLabel.Text = "原图大小";
-        Instruction.Text = "支持 PNG、JPEG 和 WebP。请先退出 FM27，转换会保留原图和 XML。";
+        Instruction.Text = "支持 PNG、JPEG 和静态 WebP。转换前请退出 FM27。";
         State("", "");
         ClearPreview("选定文件夹后预览转换效果");
         Buttons(false);
@@ -225,7 +231,12 @@ public partial class MainWindow : Window
 
     private void FillGroups()
     {
-        if (selection == null || selection.Gallery != null) return;
+        if (selection == null || selection.Gallery != null)
+        {
+            DirectoryList.ItemsSource = null;
+            Choices.Visibility = Visibility.Collapsed;
+            return;
+        }
         bool all = SelectAll.IsChecked == true;
         bool allowed = selection.State is PackState.Absent or PackState.Available;
         bool duplicate = selection.Groups.Any(g => g.Key == "本层图片");
@@ -260,7 +271,8 @@ public partial class MainWindow : Window
         Buttons(false);
         if (selection.Gallery is Library library)
         {
-            Instruction.Text = "当前只有纹理包可供预览。原件不完整，无法恢复原版。";
+            Instruction.Text = "未找到完整原图。当前可预览纹理包，无法恢复原版。";
+            CountLabel.Text = "已打包";
             SizeLabel.Text = "图库大小";
             CountValue.Text = $"{library.Entries.Count:N0} 张";
             SizeValue.Text = Size(library.Size);
@@ -271,6 +283,8 @@ public partial class MainWindow : Window
         CountLabel.Text = SelectAll.IsChecked == true ? "图片数量" : "已选图片";
         if (selection.ArchivedGroups.Count > 0)
             Instruction.Text = $"自动保留 {string.Join("、", selection.ArchivedGroups)} 中已打包的图片。缺少原图，暂时无法恢复原版。";
+        else if (selection.OriginalsMissing)
+            Instruction.Text = "缺少部分原图或 XML。补回原件并重新扫描后，才能恢复原版。";
         CountValue.Text = $"{filtered.Files.Count:N0} 张";
         SizeValue.Text = Size(filtered.SourceSize);
         if (selection.State == PackState.Protected)
@@ -291,7 +305,8 @@ public partial class MainWindow : Window
             ClearPreview("尚未选择图片");
             return;
         }
-        State("", selection.Installed == PackLayout.Legacy ? "重新转换将升级本目录的旧版纹理包。" :
+        State("", selection.OriginalsMissing && selection.ArchivedGroups.Count == 0 ? "已保留现有纹理包。" :
+            selection.Installed == PackLayout.Legacy ? "重新转换将升级本目录的旧版纹理包。" :
             selection.State == PackState.Available ? "校验通过后替换本目录的整份纹理包。" : "");
         int start = previewPath != null ? filtered.Files.FindIndex(f => f.Path == previewPath)
             : selected == null ? 0 : filtered.Files.FindIndex(f => f.Group == selected);
@@ -383,7 +398,8 @@ public partial class MainWindow : Window
             if (result.Published)
             {
                 complete = true;
-                selection = scanned with { State = PackState.Available, Installed = PackLayout.Current };
+                selection = scanned with { State = PackState.Available, Installed = PackLayout.Current,
+                    Portable = true, OriginalsMissing = scanned.ArchivedGroups.Count > 0 };
                 FillGroups();
                 ApplyChoice(previewPath: pair?.Path);
                 string message = $"纹理包大小 {Size(result.OutputBytes)}，用时 {timer.Elapsed.TotalSeconds:0.0} 秒。重启 FM27 后生效。";
@@ -404,7 +420,7 @@ public partial class MainWindow : Window
 
     private async void RestorePack(object sender, RoutedEventArgs e)
     {
-        if (active != null || selection?.State != PackState.Available || dialog != null) return;
+        if (active != null || selection?.CanRestore != true || dialog != null) return;
         string children = selection.Children.Length == 0 ? "" : $"\n另有 {selection.Children.Length} 份子目录纹理包，仍会独立生效。";
         if (!await Ask("恢复当前文件夹的原版图像？",
             "退出 FM27 后继续。将移除下面这份完整纹理包，保留所有原图、XML 和子目录纹理包。勾选范围不影响恢复。" +
@@ -415,7 +431,7 @@ public partial class MainWindow : Window
         try
         {
             var result = await Task.Run(() => Archive.Restore(root, current.Token, updates, selection.Installed));
-            selection = selection with { State = PackState.Absent, Installed = null };
+            selection = selection with { State = PackState.Absent, Installed = null, Portable = false };
             State("已恢复原版", $"已移除含 {result.Count:N0} 张图片的纹理包，原图和 XML 未改动。" + children,
                 details: result.RetainedPack == null ? "" : "旧纹理包仍占用空间：" + result.RetainedPack);
             Reveal(StatusText);
@@ -426,6 +442,85 @@ public partial class MainWindow : Window
         }
         catch (Exception error) { ShowFailure(error); }
         finally { End(current); }
+    }
+
+    private async void DeleteOriginals(object sender, RoutedEventArgs e)
+    {
+        if (active != null || dialog != null || filtered is not { State: PackState.Available, Portable: true } input ||
+            input.Files.Count == 0) return;
+        if (Program.GameRunning())
+        {
+            await Ask("请先退出 FM27", "游戏正在运行，原图保持不变。");
+            return;
+        }
+
+        bool showOpen = OpenButton.Visibility == Visibility.Visible;
+        using var current = Begin(false);
+        using var originals = new OriginalImages();
+        var progress = Updates(current);
+        try
+        {
+            State("校验纹理包", "正在核对勾选范围内的原图，尚未删除任何文件。", busy: true);
+            await Task.Run(() => originals.Prepare(input, current.Token, progress));
+            current.Token.ThrowIfCancellationRequested();
+            if (originals.Count == 0)
+            {
+                State("没有可删除的原图", "仅可删除已成功转换且未改动的原图。已跳过链接和下级独立图包。");
+                return;
+            }
+
+            var details = input.Root + "\n\n" + string.Join("\n", originals.Groups);
+            int other = input.Files.Count - originals.Count;
+            if (other > 0) details += $"\n另有 {other:N0} 张图片不在删除范围内。";
+            if (!await Ask($"永久删除 {originals.Count:N0} 张原图？",
+                    $"删除后无法使用“恢复原版”，也无法从纹理包还原原图。\n这些原图共 {Size(originals.Bytes)}，不会进入回收站。\n\n" +
+                    "XML 和纹理包会保留。依赖原图的插件或皮肤可能无法显示图片。",
+                    "永久删除原图", details, destructive: true))
+            {
+                State("已取消删除", "原图、XML 和纹理包均未改动。");
+                return;
+            }
+            current.Token.ThrowIfCancellationRequested();
+            if (Program.GameRunning())
+            {
+                State("未删除原图", "请先退出 FM27。");
+                return;
+            }
+
+            CancelButton.Content = "停止";
+            State("正在删除原图", "停止后，已经删除的原图无法恢复。", busy: true);
+            var skipped = await Task.Run(() => originals.DeleteConfirmed(input.Root, current.Token, progress));
+            if (closing) return;
+            showOpen = false;
+            var latest = await Task.Run(() => Archive.Scan(input.Root, CancellationToken.None));
+            chosen.IntersectWith(latest.Groups.Select(group => group.Key));
+            selection = latest;
+            ShowSummary(latest);
+            string message = $"已删除 {originals.Deleted:N0} 张原图，保留 XML 和纹理包。";
+            if (originals.Deleted > 0) message += "无法恢复原版。";
+            if (skipped.Count > 0) message += $"已跳过 {skipped.Count:N0} 张已改动或无法删除的图片。";
+            State(current.IsCancellationRequested ? "已停止删除" : "删除完成", message,
+                details: string.Join("\n", skipped));
+        }
+        catch (OperationCanceledException) when (current.IsCancellationRequested)
+        {
+            State("已取消删除", "未删除任何文件。");
+        }
+        catch (Exception error)
+        {
+            if (originals.Deleted == 0) ShowFailure(error, "未删除原图");
+            else
+            {
+                selection = input with { OriginalsMissing = true };
+                State("删除已停止", $"已删除 {originals.Deleted:N0} 张原图，无法恢复原版。请重新扫描。",
+                    error: true, details: error.Message);
+            }
+        }
+        finally
+        {
+            CancelButton.Content = "取消";
+            End(current, showOpen);
+        }
     }
 
     private CancellationTokenSource Begin(bool restoring)
@@ -475,7 +570,7 @@ public partial class MainWindow : Window
 
     private void ShowDetails(object sender, RoutedEventArgs e) => _ = Ask("处理明细", "", null, notes);
 
-    private async Task<bool> Ask(string heading, string body, string? action = null, string details = "")
+    private async Task<bool> Ask(string heading, string body, string? action = null, string details = "", bool destructive = false)
     {
         if (dialog != null || closing) return false;
         var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -487,6 +582,7 @@ public partial class MainWindow : Window
         DialogBody.Visibility = body.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         DialogReject.Visibility = action == null ? Visibility.Collapsed : Visibility.Visible;
         DialogAccept.Content = action ?? "关闭";
+        DialogAccept.SetResourceReference(Control.BackgroundProperty, destructive ? "Alert" : "Accent");
         Details.Text = details;
         Details.Visibility = details.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         Reveal(DialogOverlay);
