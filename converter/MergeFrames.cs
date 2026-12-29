@@ -1,0 +1,105 @@
+namespace FMTextureOptimizer.Converter;
+
+// 计划与写入期间由调用方保持输入包打开。相同帧只记录来源和序号，不缓存整包数据。
+internal readonly record struct MergeFrame(IBinSource Source, int Index)
+{
+    internal BinFrame Info => Source.Frames[Index];
+
+    internal ReadOnlySpan<byte> Read(ref byte[] buffer)
+    {
+        int size = Info.Length;
+        if (size > buffer.Length) buffer = GC.AllocateUninitializedArray<byte>(size);
+        var data = buffer.AsSpan(0, size);
+        Source.ReadFrame(Index, data);
+        return data;
+    }
+}
+
+internal sealed class MergeFrames
+{
+    private readonly List<MergeFrame> sources = [];
+    private byte[] current = [], other = [];
+    internal int Count => sources.Count;
+    internal long Bytes { get; private set; }
+
+    internal void Add(IBinSource input)
+    {
+        for (int i = 0; i < input.Frames.Count; i++)
+        {
+            Bytes = checked(Bytes + input.Frames[i].Length);
+            sources.Add(new(input, i));
+        }
+    }
+
+    private static (int Width, int Height, int Length) Shape(BinFrame frame) =>
+        (frame.Width, frame.Height, frame.Length);
+
+    internal bool Identical(int a, int b)
+    {
+        if (a == b) return true;
+        var left = sources[a].Info;
+        var right = sources[b].Info;
+        return Shape(left) == Shape(right) &&
+               (left.Checksum == 0 || right.Checksum == 0 || left.Checksum == right.Checksum) &&
+               sources[a].Read(ref current).SequenceEqual(sources[b].Read(ref other));
+    }
+
+    // 旧包没有帧校验值。只为尺寸与压缩长度相同的候选读取数据，避免预览时顺序读完整包。
+    internal List<MergeFrame> Compact(List<BinImage> images, CancellationToken token)
+    {
+        var used = new bool[sources.Count];
+        foreach (var image in images) used[image.Frame] = true;
+        var sizes = new HashSet<(int, int, int)>();
+        var duplicates = new HashSet<(int, int, int)>();
+        for (int i = 0; i < sources.Count; i++)
+        {
+            if (!used[i]) continue;
+            var shape = Shape(sources[i].Info);
+            if (!sizes.Add(shape)) duplicates.Add(shape);
+        }
+
+        var output = new List<MergeFrame>();
+        var remap = new int[sources.Count];
+        var candidates = new Dictionary<((int, int, int), uint), int>();
+        var next = new int[sources.Count];
+        for (int i = 0; i < sources.Count; i++)
+        {
+            if (!used[i]) continue;
+            token.ThrowIfCancellationRequested();
+            var source = sources[i];
+            var shape = Shape(source.Info);
+            if (duplicates.Contains(shape))
+            {
+                uint checksum = source.Info.Checksum;
+                ReadOnlySpan<byte> data = default;
+                if (checksum == 0)
+                {
+                    data = source.Read(ref current);
+                    checksum = BinFormat.Checksum(data);
+                }
+                var key = (shape, checksum);
+                // CRC 只筛候选。即便发生碰撞，也要保留每一份不同的数据供后续比较。
+                int head = candidates.GetValueOrDefault(key, -1);
+                int match = head;
+                while (match >= 0)
+                {
+                    if (data.IsEmpty) data = source.Read(ref current);
+                    if (data.SequenceEqual(output[match].Read(ref other))) break;
+                    match = next[match];
+                }
+                if (match >= 0)
+                {
+                    remap[i] = match;
+                    continue;
+                }
+                next[output.Count] = head;
+                candidates[key] = output.Count;
+            }
+            remap[i] = output.Count;
+            output.Add(source);
+        }
+        for (int i = 0; i < images.Count; i++)
+            images[i] = images[i] with { Frame = remap[images[i].Frame] };
+        return output;
+    }
+}
