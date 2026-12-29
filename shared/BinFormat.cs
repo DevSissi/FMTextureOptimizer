@@ -2,6 +2,7 @@
 using System.Buffers.Binary;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
 using System.Text;
 
@@ -97,12 +98,48 @@ internal static class BinFormat
         return table;
     }
 
+    // 四路分别处理连续的 1 KiB，打破逐字 CRC 指令的串行依赖。只有第一路继承前一段的状态。
+    private const int BlockWords = 128;
+    private static readonly ulong OneBlock = ShiftFactor(1), TwoBlocks = ShiftFactor(2), ThreeBlocks = ShiftFactor(3);
+
+    // 令 T 表示向未取反的 CRC 寄存器输入一个零字节。状态与 T^(n-8)(1) 做无进位乘法，
+    // 再由一次 64 位 CRC 指令归约，等价于追加 n 个零字节。三项可先异或再一起归约。
+    private static ulong ShiftFactor(int blocks)
+    {
+        uint factor = 1;
+        for (int i = 8; i < blocks * BlockWords * 8; i++)
+            factor = Table[(byte)factor] ^ (factor >> 8);
+        return factor;
+    }
+
+    private static ulong Product(ulong state, ulong factor) =>
+        Pclmulqdq.CarrylessMultiply(Vector128.CreateScalar(state), Vector128.CreateScalar(factor), 0).ToScalar();
+
     internal static uint Checksum(ReadOnlySpan<byte> bytes, uint previous = 0)
     {
         uint crc = ~previous;
         if (Sse42.X64.IsSupported)
         {
             ulong wide = crc;
+            if (Pclmulqdq.IsSupported)
+            {
+                var words = MemoryMarshal.Cast<byte, ulong>(bytes);
+                while (words.Length >= 4 * BlockWords)
+                {
+                    ulong b = 0, c = 0, d = 0;
+                    for (int i = 0; i < BlockWords; i++)
+                    {
+                        wide = Sse42.X64.Crc32(wide, words[i]);
+                        b = Sse42.X64.Crc32(b, words[BlockWords + i]);
+                        c = Sse42.X64.Crc32(c, words[2 * BlockWords + i]);
+                        d = Sse42.X64.Crc32(d, words[3 * BlockWords + i]);
+                    }
+                    ulong merged = Product(wide, ThreeBlocks) ^ Product(b, TwoBlocks) ^ Product(c, OneBlock);
+                    wide = Sse42.X64.Crc32(0, merged) ^ d;
+                    words = words[(4 * BlockWords)..];
+                    bytes = bytes[(4 * BlockWords * 8)..];
+                }
+            }
             while (bytes.Length >= 8)
             {
                 wide = Sse42.X64.Crc32(wide, BinaryPrimitives.ReadUInt64LittleEndian(bytes));
