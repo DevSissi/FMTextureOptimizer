@@ -26,6 +26,9 @@ internal static class PortraitClassifier
         if (Alpha(bc3, width, left, top) >= 235 && Alpha(bc3, width, right, top) >= 235)
             return PortraitKind.FullCard;
 
+        // 部分卡片背景几乎透明，只留一圈半透明细线。先确认四边的直线，再判断能否当作抠图。
+        if (HasFrame(bc3, width, height)) return PortraitKind.FullCard;
+
         // 与 MatchPlayerFaceCache.IsStandaloneCutout 一致，边缘透明且中心有主体才可单独用作抠图。
         if (width < 128 || height < 128 || Alpha(bc3, width, width / 2, height / 2) < 64)
             return PortraitKind.Unknown;
@@ -38,6 +41,28 @@ internal static class PortraitClassifier
         }
         return clearLeft >= 3 && clearRight >= 3 ? PortraitKind.Cutout : PortraitKind.Unknown;
     }
+
+    private static bool HasFrame(ReadOnlySpan<byte> bc3, int width, int height)
+    {
+        int dx = width / 4, dy = height / 4;
+        bool left = false, right = false, top = false, bottom = false;
+        int inset = Math.Min(width, height) * 8 / 100;
+        for (int i = 0; i <= inset; i++)
+        {
+            left = left || Line(bc3, width, i, 0, 0, dy);
+            right = right || Line(bc3, width, width - 1 - i, 0, 0, dy);
+            bottom = bottom || Line(bc3, width, 0, i, dx, 0);
+            top = top || Line(bc3, width, 0, height - 1 - i, dx, 0);
+            if (left && right && top && bottom) return true;
+        }
+        return false;
+    }
+
+    // 四分点避开圆角。每条边的三个点须在同一行或列上达到约三成不透明度。
+    private static bool Line(ReadOnlySpan<byte> bc3, int width, int x, int y, int dx, int dy) =>
+        Alpha(bc3, width, x + dx, y + dy) >= 80 &&
+        Alpha(bc3, width, x + 2 * dx, y + 2 * dy) >= 80 &&
+        Alpha(bc3, width, x + 3 * dx, y + 3 * dy) >= 80;
 
     private static int Alpha(ReadOnlySpan<byte> bc3, int width, int x, int y)
     {
