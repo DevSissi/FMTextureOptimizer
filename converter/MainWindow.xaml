@@ -460,6 +460,13 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
+                            <StackPanel x:Name="MemoryActions" Orientation="Horizontal" Visibility="Collapsed">
+                                <Button x:Name="OpenImageFolder" Style="{StaticResource Action}" Click="Open"
+                                        Content="打开所在文件夹" Margin="0,0,8,0"/>
+                                <Button x:Name="RetrySeparate" Style="{StaticResource Action}" Click="ChooseRetry" Content="按目录分别生成"/>
+                                <Button x:Name="RetryLowMemory" Style="{StaticResource Action}" Click="ChooseRetry"
+                                        Content="低内存模式重试" Margin="8,0,0,0" ToolTip="仅对本次重试生效，不改变设置"/>
+                            </StackPanel>
                             <Button x:Name="DialogReject" AutomationProperties.AutomationId="DialogReject" Style="{StaticResource Action}"
                                     Content="取消" Click="Reject" MinWidth="80"/>
                             <Button x:Name="DialogAccept" AutomationProperties.AutomationId="DialogAccept" Style="{StaticResource Primary}"

@@ -74,10 +74,10 @@ public partial class MainWindow : Window
         WorkProgress.Value = percent ?? 0;
     }
 
-    private void ShowFailure(Exception error, string title)
+    private Exception ShowFailure(Exception error, string title)
     {
         static string DetailsFor(Exception failure) => failure is ImageMemoryException image
-            ? $"转换图像时内存不足，已处理 {image.Processed:N0} 张。\n{image.Path}{Dimensions(image)}" : failure.Message;
+            ? $"转换图像时内存不足，已处理 {image.Processed:N0} 张。\n{Path.GetFullPath(image.Path)}{Dimensions(image)}" : failure.Message;
         static string Dimensions(ImageMemoryException image) =>
             image.Width > 0 && image.Height > 0 ? $"（{image.Width} × {image.Height}）" : "";
 
@@ -94,10 +94,7 @@ public partial class MainWindow : Window
         }
         string info = cause switch
         {
-            ImageMemoryException => (settings.LowMemory ? "请关闭占用内存较多的程序。" : "请在“设置”中开启低内存模式。") +
-                "若单独转换这张图片仍失败，请在可用内存更多的电脑上转换。",
-            OutOfMemoryException when job != null && UsesFolders && !settings.LowMemory =>
-                "内存不足。请在“设置”中开启低内存模式，或按目录分别生成 BIN。",
+            ImageMemoryException => "请关闭占用内存较多的程序。若单独转换这张图片仍失败，请在可用内存更多的电脑上转换。",
             OutOfMemoryException => "内存不足。请关闭占用内存较多的程序，或减少一次处理的内容。",
             PackConflictException => "当前目录同时有新旧纹理包，请先将其中一份移到其他位置。",
             JobReplacementException => "已有图包的原图或 XML 不完整。请另存为新文件，或选择“合并到已有 BIN”保留旧图。",
@@ -123,6 +120,7 @@ public partial class MainWindow : Window
         }
         else if (job != null) info += Unpublished(job);
         State(title, info, error: true, details: details);
+        return cause;
     }
 
     private static string Unpublished(JobStatus status) =>
@@ -181,9 +179,10 @@ public partial class MainWindow : Window
     }
 
     // 扫描允许输入新路径。写入、核验和管理操作从开始到最后一次刷新都使用同一份选择。
-    private async Task Run(string label, Func<CancellationToken, IProgress<JobProgress>, Task> action)
+    private async Task<(OutOfMemoryException? Error, int Images)> Run(string label,
+        Func<CancellationToken, IProgress<JobProgress>, Task> action)
     {
-        if (active != null || dialog != null || closing) return;
+        if (active != null || dialog != null || closing) return default;
         using var current = new CancellationTokenSource();
         active = current;
         converting = true;
@@ -194,7 +193,14 @@ public partial class MainWindow : Window
         {
             State("操作已取消", job == null ? "" : Unpublished(job));
         }
-        catch (Exception error) { ShowFailure(error, label + "未完成"); }
+        catch (Exception error)
+        {
+            var cause = ShowFailure(error, label + "未完成");
+            // 只有确认未发布且原包状态明确时，才允许用户直接重新准备这一批。
+            if (cause is OutOfMemoryException memory && !current.IsCancellationRequested &&
+                job is { Published: false, UncertainOutputs.Count: 0 })
+                return (memory, job.Progress is { Phase: Phase.Encoding } progress ? progress.Total : 0);
+        }
         finally
         {
             // 取消确认或准备失败时，由批次释放临时文件。此时才知道哪些文件未能清理。
@@ -204,6 +210,7 @@ public partial class MainWindow : Window
             job = null;
             End(current);
         }
+        return default;
     }
 
     private void Cancel(object sender, RoutedEventArgs e) => Stop();
@@ -283,7 +290,7 @@ public partial class MainWindow : Window
         DialogBody.Text = body;
         DialogBody.Visibility = Visible(body.Length > 0);
         DialogReject.Visibility = Visible(action != null);
-        DialogAccept.Content = action ?? "关闭";
+        DialogAccept.Content = editor == MemoryActions ? "返回调整" : action ?? "关闭";
         DialogAccept.SetResourceReference(Control.BackgroundProperty, destructive ? "Alert" : "Accent");
         Details.Text = details;
         Details.Visibility = Visible(details.Length > 0);

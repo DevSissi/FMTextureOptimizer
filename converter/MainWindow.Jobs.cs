@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Text;
 using System.Windows;
+using System.Windows.Controls;
 
 namespace FMTextureOptimizer.Converter;
 
@@ -37,6 +38,7 @@ public partial class MainWindow
     {
         var text = new StringBuilder();
         var first = plan.Outputs[0];
+        if (plan.LowMemory && first.Source != null) text.AppendLine("本次转换使用低内存模式。");
         text.AppendLine("输出位置  " + Path.GetDirectoryName(first.Destination));
         if (first.Source is { VirtualRoot: false } root) text.AppendLine("原图目录  " + root.Root);
         text.AppendLine();
@@ -96,13 +98,58 @@ public partial class MainWindow
 
     private async void Start(object sender, RoutedEventArgs e)
     {
-        if (!CanPlan || active != null || dialog != null) return;
-        if (Program.GameRunning() &&
-            !await Ask("FM27 正在运行", "建议先退出游戏，避免文件占用。", "仍要继续")) return;
-
-        await Run(UsesFolders ? "转换图包" : "处理图包", async (token, progress) =>
+        bool lowMemory = settings.LowMemory;
+        while (CanPlan && active == null && dialog == null && !closing)
         {
-            var request = Request();
+            if (Program.GameRunning() &&
+                !await Ask("FM27 正在运行", "建议先退出游戏，避免文件占用。", "仍要继续")) return;
+
+            var (failure, images) = await ConvertPacks(lowMemory);
+            if (failure == null || mode is not (JobMode.New or JobMode.Separate)) return;
+            // 合成时各目录可以一起编码，分包时则只看当前输出实际处理的图片数。
+            var choice = await OfferMemoryActions(failure, lowMemory || failure is ImageMemoryException && images <= 1);
+            if (choice == null) return;
+            lowMemory = choice == RetryLowMemory || settings.LowMemory;
+        }
+    }
+
+    private Button? retryChoice;
+
+    private void ChooseRetry(object sender, RoutedEventArgs e)
+    {
+        if (dialog?.TrySetResult(true) == true) retryChoice = (Button)sender;
+    }
+
+    private async Task<Button?> OfferMemoryActions(OutOfMemoryException error, bool hideRetry)
+    {
+        var parent = folders.Length == 1 ? roots.SelectMany(node => node.Selected()).SingleOrDefault() : null;
+        bool splitChildren = parent is { Checked: true, CanSplit: true };
+        var image = error as ImageMemoryException;
+        bool split = image == null && (splitChildren || mode == JobMode.New && folders.Length > 1);
+        RetrySeparate.Content = splitChildren ? "按下一级目录分包" : "按目录分别生成";
+        RetrySeparate.Visibility = Visible(split);
+        RetryLowMemory.Visibility = Visible(!hideRetry);
+        OpenImageFolder.Visibility = Visible(image != null);
+        OpenImageFolder.Tag = image == null ? null : Path.GetDirectoryName(image.Path);
+
+        string message = ResultText.Text;
+        if (image == null && (splitChildren || folders.Length > 1))
+            message += "\n\n要逐个生成 BIN，可在目录树里右键点击目录，选“仅选择此目录”。";
+        if (!hideRetry) message += "\n低内存模式仅用于这次重试，不会更改设置。";
+        retryChoice = null;
+        if (!await Ask(StatusText.Text, message, details: notes, editor: MemoryActions)) return null;
+        if (retryChoice == RetrySeparate)
+        {
+            if (splitChildren) SplitFolder(parent!);
+            else SwitchMode(JobMode.Separate);
+        }
+        return retryChoice;
+    }
+
+    private Task<(OutOfMemoryException? Error, int Images)> ConvertPacks(bool lowMemory) =>
+        Run(UsesFolders ? "转换图包" : "处理图包", async (token, progress) =>
+        {
+            var request = Request() with { LowMemory = lowMemory };
             var plan = await Task.Run(() => PackJobs.Plan(request), token);
             token.ThrowIfCancellationRequested();
             string scope = Describe(plan);
@@ -153,7 +200,6 @@ public partial class MainWindow
             await Completed(mode == JobMode.Migrate ? "迁移完成" : mode is JobMode.Merge or JobMode.Append ? "合并完成" : "转换完成",
                 result + "重启 FM27 后加载已安装的图包。", skipped > 0 ? $"跳过 {skipped:N0} 张" : "", details: details);
         });
-    }
 
     private async void DeleteOriginals(object sender, RoutedEventArgs e)
     {
@@ -167,7 +213,7 @@ public partial class MainWindow
         var source = selection;
         await Run("核验原图", async (token, progress) =>
         {
-            string output = OutputPath.Text.Trim().Trim('"');
+            string output = OutputDirectory;
             if (!Path.IsPathFullyQualified(output)) throw new ArgumentException($"Expected an absolute output path: {output}");
             string? directory = !source.VirtualRoot && Paths.Equals(source.Destination, output) ? null : output;
             using var originals = new OriginalImages();
