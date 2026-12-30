@@ -39,15 +39,17 @@ public readonly struct TextureInfo
     internal int ImageIndex { get; }
     internal int MappingIndex { get; }
     internal int FrameIndex => Source.Images[ImageIndex].Frame;
-    internal PortraitKind Portrait => Source.Images[ImageIndex].Portrait;
+    internal BinFrame Frame => Source.Frames[FrameIndex];
+    // BC1 只存不透明图。即使没有头像标记，也不能把颜色块当作 BC3 的透明度采样。
+    internal PortraitKind Portrait => Frame.IsBc1 ? PortraitKind.FullCard : Source.Images[ImageIndex].Portrait;
 
     public string BinPath => Source.FilePath;
     public string RelativePath => Source.Images[ImageIndex].Path;
     public string GameKey { get; }
     public string Target => MappingIndex < 0 ? null : Source.Mappings[MappingIndex].Target;
-    public int Width => Source.Frames[FrameIndex].Width;
-    public int Height => Source.Frames[FrameIndex].Height;
-    public int MipCount => Source.Frames[FrameIndex].MipCount;
+    public int Width => Frame.Width;
+    public int Height => Frame.Height;
+    public int MipCount => Frame.MipCount;
 
     internal TextureInfo(IBinSource source, int image, int mapping, string key) =>
         (Source, ImageIndex, MappingIndex, GameKey) = (source, image, mapping, key);

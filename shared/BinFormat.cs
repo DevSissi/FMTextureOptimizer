@@ -9,11 +9,11 @@ using System.Text;
 namespace FMTextureOptimizer;
 
 // 所有整数用小端序，字符串用 BinaryWriter 的 UTF-8 字节数前缀。各表序号从零起算。
-// 头部之后依次为连续的独立 Zstd 帧、帧表、图像表、配置表和有序映射表。
+// 头部之后依次为连续的独立压缩帧、帧表、图像表、配置表和有序映射表。
 internal static class BinFormat
 {
     internal const int HeaderSize = 56;
-    internal const int Version = 2;
+    internal const int Version = 3;
     internal static readonly UTF8Encoding Utf8 = new(false, true);
 
     internal static void ValidatePath(string path)
@@ -36,9 +36,13 @@ internal static class BinFormat
 
     internal static void Validate(BinFrame frame)
     {
+        if (frame.Codec > FrameCodec.Bc3Crunch)
+            throw new InvalidDataException("Unknown texture frame codec.");
         if (frame.Width <= 0 || frame.Height <= 0 || ((frame.Width | frame.Height) & 3) != 0 ||
             (long)frame.Width * frame.Height > int.MaxValue / 4 || frame.Length <= 0 || frame.Length > Array.MaxLength)
-            throw new InvalidDataException("Invalid BC3 frame dimensions or length.");
+            throw new InvalidDataException("Invalid texture frame dimensions or length.");
+        if (frame.IsCrunch && Math.Max(frame.Width, frame.Height) > FrameDecoder.CrunchMaxDimension)
+            throw new InvalidDataException("Frame dimensions exceed the Crunch limit.");
     }
 
     private static void ValidateStamp(long size, long ticks)
@@ -151,23 +155,13 @@ internal static class BinFormat
         return ~crc;
     }
 
-    [DllImport("libzstd.dll", CallingConvention = CallingConvention.Cdecl)]
-    private static extern nuint ZSTD_findFrameCompressedSize(ref byte source, nuint length);
-
-    [DllImport("libzstd.dll", CallingConvention = CallingConvention.Cdecl)]
-    private static extern nuint ZSTD_decompress([Out] byte[] output, nuint capacity, ref byte source, nuint length);
-
     /// <summary>完整解压一张纹理，复用调用者的缓冲区。压缩数据必须恰好包含一个独立帧。</summary>
     internal static void VerifyFrame(BinFrame frame, ReadOnlySpan<byte> compressed, ref byte[] decoded)
     {
         Validate(frame);
-        // ZSTD_decompress 允许串联帧，单看总解压长度无法识别拼接或附加的空帧。
-        if (compressed.Length != frame.Length ||
-            ZSTD_findFrameCompressedSize(ref MemoryMarshal.GetReference(compressed), (nuint)frame.Length) != (nuint)frame.Length)
-            throw new InvalidDataException("Expected exactly one Zstd frame.");
-        int expected = checked((int)BinFrame.ChainBytes(frame.Width, frame.Height));
+        if (compressed.Length != frame.Length) throw new InvalidDataException("Invalid compressed frame length.");
+        int expected = frame.DecodedBytes;
         if (decoded.Length < expected) decoded = GC.AllocateUninitializedArray<byte>(expected);
-        if (ZSTD_decompress(decoded, (nuint)expected, ref MemoryMarshal.GetReference(compressed), (nuint)frame.Length) != (nuint)expected)
-            throw new InvalidDataException("Invalid Zstd frame or BC3 mip chain length.");
+        FrameDecoder.Decode(frame, compressed, decoded.AsSpan(0, expected));
     }
 }

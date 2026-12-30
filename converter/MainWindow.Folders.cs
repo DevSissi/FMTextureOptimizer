@@ -390,6 +390,7 @@ public partial class MainWindow
         SelectAll.IsEnabled = selection?.Files.Count > 0;
         CountValue.Text = selection == null ? "" : $"已选 {chosen.Sum(node => node.Count):N0} 张";
         FooterTotal.Text = selection == null ? "未选择图片" : $"{CountValue.Text} · {Size(chosenBytes)}";
+        RefreshEstimate();
         ExpandButton.Visibility = Visible(roots.Any(node => node.Children.Count > 0));
         RefreshExpansion();
         FolderHint.Visibility = Visible(roots.Count == 0);

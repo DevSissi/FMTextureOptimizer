@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -13,11 +12,8 @@ public partial class MainWindow
         public string Name { get; set; } = name;
     }
 
-    private const string EstimateBasis = "按当前预览样本估算，实际大小会受图片内容和重复数据影响。";
-
-    private sealed class OutputRow(JobOutput output, string scope) : INotifyPropertyChanged
+    private sealed class OutputRow(JobOutput output, string scope)
     {
-        private readonly long bytes = output.SourceBytes;
         public string Name { get; } = Path.GetFileName(output.Destination);
         public string Scope => scope;
         public string Quantity { get; } = $"  ·  原图 {output.Count:N0} 张";
@@ -25,15 +21,7 @@ public partial class MainWindow
         public string Action => Replaces ? "替换" : "新建";
         public string Details { get; } = string.Join("\n", new[] { output.Destination }.Concat(output.Packs)
             .Concat(output.Folders.Select(UiFolder.Describe)));
-        public string Volume { get; private set; } = "";
-        public string Basis => EstimateBasis;
-        public event PropertyChangedEventHandler? PropertyChanged;
-
-        internal void EstimateVolume(double ratio)
-        {
-            Volume = ratio > 0 ? "约 " + Size((long)(bytes * ratio)) : "";
-            PropertyChanged?.Invoke(this, new(nameof(Volume)));
-        }
+        public string Volume { get; } = "原图 " + Size(output.SourceBytes);
     }
 
     private JobMode mode, conversionMode;
@@ -197,7 +185,7 @@ public partial class MainWindow
         bool split = mode == JobMode.Separate;
         return new JobRequest(mode, output, split ? null : SingleName.Trim(),
             UsesFolders ? selection : null, UsesFolders ? folders : null, InputPacks().Select(p => p.FilePath).ToArray(),
-            split ? splitFiles : null, LowMemory: LowMemory.IsChecked == true)
+            split ? splitFiles : null, LowMemory: LowMemory.IsChecked == true, Compression: SelectedCompression)
         {
             Groups = split ? outputGroups : null
         };
@@ -233,7 +221,7 @@ public partial class MainWindow
             int count = mode == JobMode.Separate ? outputGroups.Length : 1;
             OutputSummary.Text = problem == null ? $"将生成 {count:N0} 个 BIN" : "";
         }
-        UpdateEstimate();
+        ShowEstimate();
         Buttons();
         if (CanPlan) _ = PreviewOutputs(revision, keepList);
     }
@@ -297,17 +285,5 @@ public partial class MainWindow
             return string.Join("、", output.Folders.Select(UiFolder.Describe));
         }
         OutputList.ItemsSource = plan.Outputs.Select(output => new OutputRow(output, Sources(output))).ToArray();
-        UpdateEstimate();
-    }
-
-    private void UpdateEstimate()
-    {
-        if (managing) return;
-        // 合并前无法判断会移除或复用多少旧纹理，只将已勾选的原图用于转换估算。
-        double ratio = mode != JobMode.Append && chosenBytes > 0 ? sampleRatio : 0;
-        Estimate.Text = ratio > 0 ? "预计输出 " + Size((long)(chosenBytes * ratio)) : "";
-        Estimate.ToolTip = EstimateBasis;
-        if (OutputList.ItemsSource is OutputRow[] items)
-            foreach (var row in items) row.EstimateVolume(ratio);
     }
 }

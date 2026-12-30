@@ -6,10 +6,17 @@ namespace FMTextureOptimizer;
 
 // 帧写完后才有索引偏移。最后回填文件头，未完成的文件不具备有效标识。
 internal readonly record struct BinHeader(long IndexOffset, long IndexLength, int Frames, int Images,
-                                          int Configs, int Mappings, uint IndexChecksum)
+                                          int Configs, int Mappings, uint IndexChecksum, int Version = BinFormat.Version)
 {
     private static ReadOnlySpan<byte> Magic => "FMTOBIN\0"u8;
-    private static ReadOnlySpan<byte> Codec => "BC3Z"u8;
+    internal bool HasFrameCodec => Version >= 3;
+
+    private static ReadOnlySpan<byte> CodecTag(int version) => version switch
+    {
+        2 => "BC3Z"u8,
+        BinFormat.Version => "MIXD"u8,
+        _ => throw new InvalidDataException("Unsupported FM Texture Optimizer version.")
+    };
 
     // 用户可将任意新包改名为 textures.bin，不能仅凭文件名或旁边的旧索引选用旧版读取器。
     internal static bool MatchesMagic(string path)
@@ -24,8 +31,8 @@ internal readonly record struct BinHeader(long IndexOffset, long IndexLength, in
     internal void Write(Span<byte> header)
     {
         Magic.CopyTo(header);
-        WriteInt32LittleEndian(header[8..], BinFormat.Version);
-        Codec.CopyTo(header[12..]);
+        WriteInt32LittleEndian(header[8..], Version);
+        CodecTag(Version).CopyTo(header[12..]);
         WriteInt64LittleEndian(header[16..], IndexOffset);
         WriteInt64LittleEndian(header[24..], IndexLength);
         WriteInt32LittleEndian(header[32..], Frames);
@@ -38,18 +45,20 @@ internal readonly record struct BinHeader(long IndexOffset, long IndexLength, in
 
     internal static BinHeader Read(ReadOnlySpan<byte> header, long length)
     {
-        if (!header.StartsWith(Magic) || ReadInt32LittleEndian(header[8..]) != BinFormat.Version ||
-            !header[12..].StartsWith(Codec) || ReadUInt32LittleEndian(header[52..]) != BinFormat.Checksum(header[..52]))
+        int version = ReadInt32LittleEndian(header[8..]);
+        if (!header.StartsWith(Magic) || !header[12..].StartsWith(CodecTag(version)) ||
+            ReadUInt32LittleEndian(header[52..]) != BinFormat.Checksum(header[..52]))
             throw new InvalidDataException("Unsupported or damaged FM Texture Optimizer header.");
         var result = new BinHeader(ReadInt64LittleEndian(header[16..]), ReadInt64LittleEndian(header[24..]),
             ReadInt32LittleEndian(header[32..]), ReadInt32LittleEndian(header[36..]),
-            ReadInt32LittleEndian(header[40..]), ReadInt32LittleEndian(header[44..]), ReadUInt32LittleEndian(header[48..]));
+            ReadInt32LittleEndian(header[40..]), ReadInt32LittleEndian(header[44..]), ReadUInt32LittleEndian(header[48..]), version);
         // 分配各表前，用每行的定长字段和每个字符串最少一个字节的长度前缀限制计数。
         if (result.Frames < 1 || result.Images < result.Frames || result.Configs < 0 || result.Mappings < 0 ||
             (result.Mappings > 0 && result.Configs == 0) ||
             result.IndexOffset < BinFormat.HeaderSize + (long)result.Frames ||
             result.IndexLength != length - result.IndexOffset ||
-            result.IndexLength < result.Frames * 25L + result.Images * 23L + result.Configs * 18L + result.Mappings * 13L)
+            result.IndexLength < result.Frames * (result.HasFrameCodec ? 26L : 25L) +
+                                 result.Images * 23L + result.Configs * 18L + result.Mappings * 13L)
             throw new InvalidDataException("Invalid texture index bounds or record counts.");
         return result;
     }

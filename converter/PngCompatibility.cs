@@ -64,7 +64,7 @@ internal static class PngCompatibility
         {
             // ZLibStream 同时验证规范化后的校验值，防止接受真正的压缩流损坏。
             using var compressed = new MemoryStream(data, idat, end - idat, false);
-            using var pixels = new ZLibStream(compressed, CompressionMode.Decompress);
+            using var pixels = new ZLibStream(compressed, System.IO.Compression.CompressionMode.Decompress);
             byte[] row = new byte[width * 4 + 1];
             for (int y = 0; y < height; y++)
             {

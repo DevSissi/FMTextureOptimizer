@@ -11,12 +11,14 @@ internal sealed record OutputGroup(string Key, string[] Folders);
 // Packs 按优先级从低到高排列，追加时只有一个旧包，新图片排在它后面。
 internal sealed record JobRequest(JobMode Mode, string OutputDirectory, string? Name = null,
     Selection? Source = null, string[]? Folders = null, string[]? Packs = null, string[]? Names = null,
-    bool Compact = false, string[]? Exclude = null, bool LowMemory = false)
+    bool Compact = false, string[]? Exclude = null, bool LowMemory = false,
+    CompressionMode Compression = CompressionMode.Performance)
 {
     internal OutputGroup[]? Groups { get; init; }
 }
 
-internal sealed record JobPlan(JobMode Mode, JobOutput[] Outputs, bool Compact, string[] Exclude, bool LowMemory = false)
+internal sealed record JobPlan(JobMode Mode, JobOutput[] Outputs, bool Compact, string[] Exclude, bool LowMemory = false,
+    CompressionMode Compression = CompressionMode.Performance)
 {
     internal JobStatus Status { get; } = new(Outputs);
 }
@@ -203,7 +205,7 @@ internal static class PackJobs
             Add(name, 0);
         }
         return new(mode, outputs.ToArray(), request.Compact, JobFolders.Normalize(request.Exclude ?? []),
-            request.LowMemory);
+            request.LowMemory, request.Compression);
     }
 
     /// <summary>编码新图并计算合并明细。在后台线程调用，返回的批次需在发布或取消后释放。</summary>

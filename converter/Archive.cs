@@ -177,7 +177,8 @@ internal static class Archive
 
     /// <summary>编码指定图片并生成单文件临时包。全部失败时不创建文件，调用方负责清理被取消的批次。</summary>
     internal static EncodeResult Encode(Selection input, Func<BinWriter> createWriter, CancellationToken token,
-        IProgress<JobProgress>? progress = null, bool lowMemory = false)
+        IProgress<JobProgress>? progress = null, bool lowMemory = false,
+        CompressionMode compression = CompressionMode.Performance)
     {
         token.ThrowIfCancellationRequested();
         var skipped = new List<Issue>();
@@ -188,7 +189,8 @@ internal static class Archive
         {
             progress?.Report(new(Phase.Encoding, 0, input.Files.Count, input.Root));
             // 编码器、去重表和最后一批压缩数据只参与写帧，整理映射时即可回收。
-            EncodeFrames(input, () => writer ??= createWriter(), images, skipped, corrected, lowMemory, token, progress);
+            EncodeFrames(input, () => writer ??= createWriter(), images, skipped, corrected, lowMemory,
+                compression, token, progress);
             if (writer != null)
             {
                 progress?.Report(new(Phase.Mapping, input.Files.Count, 0, input.Root, skipped.Count));
@@ -204,7 +206,8 @@ internal static class Archive
     }
 
     private static void EncodeFrames(Selection input, Func<BinWriter> writer, List<BinImage> images,
-        List<Issue> skipped, List<string> corrected, bool lowMemory, CancellationToken token, IProgress<JobProgress>? progress)
+        List<Issue> skipped, List<string> corrected, bool lowMemory, CompressionMode compression,
+        CancellationToken token, IProgress<JobProgress>? progress)
     {
         int jobs = lowMemory ? 1 : Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
         var options = new ParallelOptions { MaxDegreeOfParallelism = jobs, CancellationToken = token };
@@ -234,7 +237,7 @@ internal static class Archive
                 bytes += size;
                 count++;
             }
-            void Read(int i) => batch[i] = new ImageWork(input.Files[processed + i], input.Root, processed);
+            void Read(int i) => batch[i] = new ImageWork(input.Files[processed + i], input.Root, processed, compression);
             if (count == 1) Read(0);
             else Parallel.For(0, count, options, Read);
             pending.Clear();
@@ -277,7 +280,7 @@ internal static class Archive
                         if (!frames.TryGetValue(work.Hash, out var stored))
                         {
                             var image = work.Encoded;
-                            int frame = writer().AddFrame(image.Width, image.Height, image.Payload);
+                            int frame = writer().AddFrame(image.Width, image.Height, image.Payload, image.Codec);
                             stored = (frame, image.Portrait, image.Corrected);
                             frames.Add(work.Hash, stored);
                             work.Encoded = default;

@@ -32,7 +32,7 @@
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
             <TextBlock x:Name="LeftTitle" Style="{DynamicResource Note}" Text="原图" Margin="0,0,0,10"/>
-            <TextBlock x:Name="RightTitle" Style="{DynamicResource Note}" Text="转换后 · BC3" Grid.Column="2" Margin="0,0,0,10"/>
+            <TextBlock x:Name="RightTitle" Style="{DynamicResource Note}" Grid.Column="2" Margin="0,0,0,10"/>
             <Border x:Name="LeftPane" Grid.Row="1" BorderThickness="1" BorderBrush="{DynamicResource Line}"
                     Background="{DynamicResource PreviewChecker}" CornerRadius="7">
                 <ScrollViewer x:Name="LeftView" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
@@ -43,7 +43,7 @@
             <Border x:Name="RightPane" Grid.Column="2" Grid.Row="1" BorderThickness="1" BorderBrush="{DynamicResource Line}"
                     Background="{DynamicResource PreviewChecker}" CornerRadius="7">
                 <ScrollViewer x:Name="RightView" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
-                              ScrollChanged="SyncScroll" AutomationProperties.Name="转换后的 BC3 图像">
+                              ScrollChanged="SyncScroll" AutomationProperties.Name="转换后纹理">
                     <Image x:Name="After" Stretch="Fill" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
                 </ScrollViewer>
             </Border>

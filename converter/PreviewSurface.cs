@@ -8,15 +8,16 @@ namespace FMTextureOptimizer.Converter;
 
 public partial class MainWindow
 {
+    private readonly SemaphoreSlim previewWorker = new(1, 1);
     private CancellationTokenSource? preview;
     private Selection? previewSource;
-    private int previewPosition;
+    private int? previewPosition;
     private PhotoPair? pair;
-    private double sampleRatio;
 
     private void ClearPreview(string message)
     {
         previewSource = null;
+        previewPosition = null;
         PreviewPages.Visibility = Visibility.Collapsed;
         ResetPhoto(message);
     }
@@ -24,7 +25,6 @@ public partial class MainWindow
     private void ResetPhoto(string message)
     {
         preview?.Cancel();
-        sampleRatio = 0;
         pair = null;
         Before.Source = After.Source = null;
         Samples.Visibility = CompareButton.Visibility = Visibility.Collapsed;
@@ -32,7 +32,6 @@ public partial class MainWindow
         PreviewFile.ToolTip = null;
         EmptyText.Text = message;
         EmptyText.Visibility = Visibility.Visible;
-        UpdateEstimate();
     }
 
     private void PreviewSelection(string? preferred = null)
@@ -45,11 +44,16 @@ public partial class MainWindow
     private void PreviousPhoto(object sender, RoutedEventArgs e) => TurnPage(-1);
     private void NextPhoto(object sender, RoutedEventArgs e) => TurnPage(1);
 
+    private void RefreshCompressionPreview()
+    {
+        if (!managing && previewSource is { } source) _ = ShowPhoto(source, null);
+    }
+
     private void TurnPage(int step)
     {
         if (previewSource is not { } source) return;
         int count = source.Files.Count;
-        previewPosition = (previewPosition + count + step) % count;
+        previewPosition = (previewPosition.GetValueOrDefault() + count + step) % count;
         _ = ShowPhoto(source, null);
     }
 
@@ -57,19 +61,15 @@ public partial class MainWindow
     {
         if (scope == null) ResetPhoto("正在读取预览…");
         else ClearPreview("正在读取预览…");
-        int? page = scope == null ? previewPosition : null;
+        int? page = previewPosition;
         using var current = new CancellationTokenSource();
         preview = current;
         try
         {
             // 快速切换时只为最后一次请求解码。翻页复用同一目录范围，避免每次都筛选整个图库。
             await Task.Delay(100, current.Token);
-            var (filtered, photo) = await Task.Run(() =>
-            {
-                var input = scope == null ? source : PackJobs.Filter(source, scope);
-                return (input, PhotoPair.Create(input, current.Token, page));
-            }, current.Token);
-            if (current.IsCancellationRequested || preview != current) return;
+            var filtered = scope == null ? source : await Task.Run(() => PackJobs.Filter(source, scope), current.Token);
+            current.Token.ThrowIfCancellationRequested();
             int count = filtered.Files.Count;
             if (count == 0)
             {
@@ -77,29 +77,38 @@ public partial class MainWindow
                 return;
             }
             previewSource = filtered;
-            previewPosition = photo?.Position ?? page ?? 0;
-            var item = filtered.Files[previewPosition];
+            var compression = SelectedCompression;
+            // 已进入原生 Crunch 的调用不能即时取消，等待其返回再编码最新请求。
+            await previewWorker.WaitAsync(current.Token);
+            PhotoPair? photo;
+            try
+            {
+                photo = await Task.Run(() => PhotoPair.Create(filtered, current.Token, page, compression), current.Token);
+            }
+            finally { previewWorker.Release(); }
+            if (current.IsCancellationRequested || preview != current) return;
+            int position = photo?.Position ?? page ?? 0;
+            previewPosition = position;
+            var item = filtered.Files[position];
             PreviewFile.Text = Path.GetFileName(item.Path);
             PreviewFile.ToolTip = item.Source(filtered.Root);
             PreviewPages.Visibility = Visibility.Visible;
             PreviewPages.IsEnabled = count > 1;
-            PageNumber.Text = $"{previewPosition + 1} / {count}";
+            PageNumber.Text = $"{position + 1} / {count}";
             if (photo == null)
             {
                 EmptyText.Text = "无法预览，请检查原图是否存在且可读取";
                 return;
             }
             pair = photo;
-            if (item.Size > 0 && new JobFolders(folders).Find(item.Group) >= 0)
-                sampleRatio = photo.Bytes / (double)item.Size;
+            PreviewCodec.Text = photo.CodecName;
             EmptyText.Visibility = Visibility.Collapsed;
-            // WIC 保留原图的 DPI，BC3 预览是 96 DPI。用相同像素画布对齐半透明边缘。
+            // WIC 保留原图的 DPI，纹理预览是 96 DPI。用相同像素画布对齐半透明边缘。
             Before.Width = After.Width = photo.Original.PixelWidth;
             Before.Height = After.Height = photo.Original.PixelHeight;
             Before.Source = photo.Original;
             After.Source = photo.Converted;
             Samples.Visibility = CompareButton.Visibility = Visibility.Visible;
-            UpdateEstimate();
         }
         catch (OperationCanceledException) when (current.IsCancellationRequested) { }
         catch (Exception error)

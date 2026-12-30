@@ -5,20 +5,30 @@ using System.Windows.Media.Imaging;
 
 namespace FMTextureOptimizer.Converter;
 
-internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Converted, int Bytes, int Position,
-    int PackedWidth, int PackedHeight, bool LibraryOnly = false)
+internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Converted, BinFrame Frame, int Position,
+    bool LibraryOnly = false)
 {
+    internal string CodecName => Frame.Codec switch
+    {
+        FrameCodec.Bc1Zstd => "BC1 + Zstd",
+        FrameCodec.Bc3Zstd => "BC3 + Zstd",
+        FrameCodec.Bc1Crunch => "BC1 + Crunch",
+        FrameCodec.Bc3Crunch => "BC3 + Crunch",
+        _ => throw new InvalidDataException("Unknown texture frame codec.")
+    };
+
     internal static PhotoPair FromBin(IBinSource source, int index)
     {
         var image = source.Images[index];
         var frame = source.Frames[image.Frame];
         byte[] compressed = GC.AllocateUninitializedArray<byte>(frame.Length);
         source.ReadFrame(image.Frame, compressed);
-        var view = Decode(new(frame.Width, frame.Height, compressed, false), frame.Width, frame.Height);
-        return new(image.Path, view, view, compressed.Length, index, frame.Width, frame.Height, true);
+        var view = Decode(frame, compressed, frame.Width, frame.Height);
+        return new(image.Path, view, view, frame, index, true);
     }
-    // 预览和转换走同一编码器；只有预览需要借用 WIC 解码还原出的 BC3 顶层。
-    internal static PhotoPair? Create(Selection input, CancellationToken token, int? position)
+
+    // 预览和转换走同一编码器，只有预览需要借用 WIC 解码还原出的纹理顶层。
+    internal static PhotoPair? Create(Selection input, CancellationToken token, int? position, CompressionMode mode)
     {
         var encoder = new PortraitEncoder();
         // 首次预览允许从前几张里挑可用样图。翻页时只读指定图片，避免把缺图误显示成相邻页。
@@ -30,11 +40,11 @@ internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Conve
             try
             {
                 var bytes = File.ReadAllBytes(item.Source(input.Root));
-                var result = encoder.Encode(bytes, token, out var original);
+                var result = encoder.Encode(bytes, token, out var original, mode: mode);
                 token.ThrowIfCancellationRequested();
                 if (!original.IsFrozen) original.Freeze();
-                var converted = Decode(result, original.PixelWidth, original.PixelHeight);
-                return new(item.Path, original, converted, result.Payload.Length, index, result.Width, result.Height);
+                var converted = Decode(result.Frame, result.Payload, original.PixelWidth, original.PixelHeight);
+                return new(item.Path, original, converted, result.Frame, index);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                 BadImageException or FormatException or NotSupportedException or COMException)
@@ -62,23 +72,25 @@ internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Conve
         return image;
     }
 
-    private static BitmapSource Decode(EncodedImage image, int w, int h)
+    private static BitmapSource Decode(BinFrame frame, byte[] payload, int w, int h)
     {
-        int pw = image.Width, ph = image.Height;
+        int pw = frame.Width, ph = frame.Height;
         byte[] chain = [];
-        BinFormat.VerifyFrame(new(0, image.Payload.Length, pw, ph, 0), image.Payload, ref chain);
-        // DDS 文件头只供内存预览，纹理包存的仍是完整裸块链。
+        BinFormat.VerifyFrame(frame, payload, ref chain);
+        // DDS 预览只写顶层。块对齐后，DXT1 每 16 个像素占 8 字节，DXT5 占 16 字节。
         // https://learn.microsoft.com/windows/win32/direct3ddds/dds-header
-        using var dds = new MemoryStream(128 + pw * ph);
+        int topBytes = pw * ph / (frame.IsBc1 ? 2 : 1);
+        int fourCC = frame.IsBc1 ? 0x31545844 : 0x35545844;
+        using var dds = new MemoryStream(128 + topBytes);
         using var writer = new BinaryWriter(dds);
         int[] header =
         [
-            0x20534444, 124, 0x81007, ph, pw, pw * ph, 0, 1,
+            0x20534444, 124, 0x81007, ph, pw, topBytes, 0, 1,
             0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            32, 4, 0x35545844, 0, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0
+            32, 4, fourCC, 0, 0, 0, 0, 0, 0x1000, 0, 0, 0, 0
         ];
         foreach (int field in header) writer.Write(field);
-        writer.Write(chain, 0, pw * ph);
+        writer.Write(chain, 0, topBytes);
         writer.Flush();
         dds.Position = 0;
         var raw = new byte[pw * ph * 4];

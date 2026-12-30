@@ -11,6 +11,7 @@ internal static class Program
     private const string Usage = """
         FMTextureOptimizer.Converter.exe
           --convert ROOT [--only FOLDER]... [--separate | --append BIN] [--accept-partial] [--low-memory]
+                    [--compression performance|space]
           --migrate LEGACY_DIRECTORY [--only FOLDER]... [--exclude FOLDER]...
           --split BIN [--only FOLDER]... [--exclude FOLDER]...
           --merge LOW.bin HIGH.bin [HIGHEST.bin ...]
@@ -20,6 +21,7 @@ internal static class Program
           --replace  Allow replacement of an existing BIN, including an append target.
           --compact  Also remove superseded resources inside each input pack.
           --low-memory  Reduce parallel encoding and XML memory use during conversion.
+          --compression  Encode new images with Zstd (performance, default) or Crunch (space, up to 4096x4096).
         Folders are relative to ROOT. Use . or FOLDER/. for direct images only.
         """;
 
@@ -113,7 +115,7 @@ internal static class Program
                 return new
                 {
                     item.Path, item.Frame, frame.Width, frame.Height, frame.MipCount, frame.Offset, frame.Length,
-                    item.SourceSize, item.ModifiedUtc, Portrait = item.Portrait.ToString()
+                    item.SourceSize, item.ModifiedUtc, Portrait = item.Portrait.ToString(), Codec = frame.Codec.ToString()
                 };
             }) : null,
             Configurations = list ? source.Configs : null,
@@ -138,6 +140,7 @@ internal static class Program
         var packs = new List<string>();
         if (mode != JobMode.New) packs.Add(args[1]);
         bool preview = false, replace = false, compact = false, partial = false, lowMemory = false;
+        CompressionMode? compression = null;
         string? directory = null, output = null;
         for (int i = 2; i < args.Length; i++)
         {
@@ -164,6 +167,14 @@ internal static class Program
                 case "--compact": compact = true; break;
                 case "--accept-partial" when args[0] == "--convert": partial = true; break;
                 case "--low-memory" when args[0] == "--convert": lowMemory = true; break;
+                case "--compression" when args[0] == "--convert" && compression == null:
+                    compression = Value() switch
+                    {
+                        "performance" => CompressionMode.Performance,
+                        "space" => CompressionMode.Space,
+                        _ => throw new ArgumentException("Use --compression performance or --compression space.")
+                    };
+                    break;
                 default:
                     if (mode == JobMode.Merge && !arg.StartsWith("--", StringComparison.Ordinal)) packs.Add(arg);
                     else throw new ArgumentException($"Invalid option: {arg}");
@@ -188,7 +199,7 @@ internal static class Program
             mode == JobMode.Separate ? null : names.FirstOrDefault();
         var request = new JobRequest(mode, directory, name, source, folders.Count > 0 ? [.. folders] : null,
             [.. packs], mode == JobMode.Separate && names.Count > 0 ? [.. names] : null, compact,
-            exclude.Count > 0 ? [.. exclude] : null, lowMemory);
+            exclude.Count > 0 ? [.. exclude] : null, lowMemory, compression ?? CompressionMode.Performance);
         var plan = PackJobs.Plan(request);
         var leftovers = JobStatus.FindLeftovers(Path.GetFullPath(directory));
         if (leftovers.Length > 0)

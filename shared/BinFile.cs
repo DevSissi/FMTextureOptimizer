@@ -68,8 +68,10 @@ internal sealed class BinFile : IBinSource
             token.ThrowIfCancellationRequested();
             var frame = new BinFrame(reader.ReadInt64(), reader.ReadInt32(), reader.ReadInt32(),
                 reader.ReadInt32(), reader.ReadUInt32());
+            int mips = reader.ReadByte();
+            if (header.HasFrameCodec) frame = frame with { Codec = (FrameCodec)reader.ReadByte() };
             BinFormat.Validate(frame);
-            if (frame.Offset != offset || frame.Length > header.IndexOffset - offset || reader.ReadByte() != frame.MipCount)
+            if (frame.Offset != offset || frame.Length > header.IndexOffset - offset || mips != frame.MipCount)
                 throw new InvalidDataException("Invalid frame offset, length or mip count.");
             offset += frame.Length;
             if (frames != null) frames[i] = frame;

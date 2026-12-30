@@ -20,15 +20,17 @@ internal sealed class ImageWork
 {
     private readonly string path;
     private readonly int width, height;
+    private readonly CompressionMode compression;
     internal byte[]? Bytes;
     internal byte[] Hash { get; } = [];
     internal string? Error { get; private set; }
     internal ImageWork? Duplicate;
     internal EncodedImage Encoded;
 
-    internal ImageWork(Input item, string root, int processed)
+    internal ImageWork(Input item, string root, int processed, CompressionMode compression = CompressionMode.Performance)
     {
         path = item.Source(root);
+        this.compression = compression;
         try
         {
             var bytes = File.ReadAllBytes(path);
@@ -51,10 +53,22 @@ internal sealed class ImageWork
         catch (OutOfMemoryException ex) { throw new ImageMemoryException(path, width, height, processed, ex); }
     }
 
-    // 像素、翻转、缩小、mip 链及回读缓冲约占 12 字节/像素。另为 BC3 中间数组、WIC 等原生分配、
-    // 压缩结果和等待写入的帧留余量。无法识别尺寸时只尝试单张，仍由实际解码器判断是否合法。
-    internal long EstimatedBytes => Bytes == null ? 0 : width <= 0 || height <= 0 ? 1L << 30 :
-        40 * Math.Min(Array.MaxLength, ((width + 3L) & ~3L) * ((height + 3L) & ~3L));
+    private long Pixels => Math.Min(Array.MaxLength, ((width + 3L) & ~3L) * ((height + 3L) & ~3L));
+
+    internal long EstimatedBytes
+    {
+        get
+        {
+            if (Bytes == null) return 0;
+            // 无法识别尺寸时只尝试单张，仍由实际解码器判断是否合法。
+            if (width <= 0 || height <= 0) return 1L << 30;
+            // 常规预算涵盖 WIC、像素、mip 链和回读。Crunch 编码 352² 透明图实测额外提交约 74 MiB，
+            // 原生码表有固定开销，聚类工作区则随图片像素数增长。
+            long budget = 40 * Pixels;
+            return PortraitEncoder.UsesCrunch(compression, width, height)
+                ? budget + (80L << 20) + 48 * Pixels : budget;
+        }
+    }
 
     internal void Encode(ref PortraitEncoder? worker, long share, CancellationToken token, int processed)
     {
@@ -63,10 +77,10 @@ internal sealed class ImageWork
         try
         {
             // 只让常见小图复用固定槽位。大图编码器随当前调用释放，线程池换线程不会累积大缓冲。
-            var encoder = EstimatedBytes <= Math.Min(share, 40L * 512 * 512)
+            var encoder = Pixels <= 512 * 512 && EstimatedBytes <= share
                 ? worker ??= new PortraitEncoder()
                 : new PortraitEncoder();
-            Encoded = encoder.Encode(Bytes, token, out _, classify: true);
+            Encoded = encoder.Encode(Bytes, token, out _, classify: true, mode: compression);
         }
         catch (BadImageException ex) { Error = ex.Message; }
         catch (Exception ex) when (PortraitEncoder.IsMemoryError(ex))

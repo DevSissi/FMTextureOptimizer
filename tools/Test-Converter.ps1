@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string] $SamplePng,
     [string] $SampleJpeg,
     [string] $SampleWebP,
-    [string] $LegacyConverter
+    [string] $LegacyConverter,
+    [string] $V2Converter
 )
 $ErrorActionPreference = 'Stop'
 $app = (Get-Item -LiteralPath $Converter).FullName
@@ -72,6 +73,19 @@ function Assert-Frame([byte[]] $Before, $Old, [byte[]] $After, $New) {
     }
 }
 
+function Assert-CodecPack([string] $Path, [hashtable] $Expected) {
+    $index = Assert-Pack $Path @($Expected.Keys)
+    $bytes = [IO.File]::ReadAllBytes($Path)
+    foreach ($image in $index.Images) {
+        $original = $Expected[$image.Path]
+        if ($image.Codec -cne $original.Codec -or $image.Width -ne 92 -or $image.Height -ne 76 -or $image.MipCount -ne 7) {
+            throw "Unexpected codec or mip layout in $Path for $($image.Path): $($image.Codec)"
+        }
+        Assert-Frame $original.Bytes $original.Image $bytes $image
+    }
+    $null = Invoke-ConverterTest @('--verify', $Path)
+}
+
 try {
     # 让会被覆盖的队徽独占一帧，使只删除映射但仍保留旧纹理的回归可观测。
     $bitmap = [Drawing.Bitmap]::new(92, 76)
@@ -84,6 +98,11 @@ try {
         }
         $bitmap.Save($memory, [Drawing.Imaging.ImageFormat]::Png)
         $oldLogo = $memory.ToArray()
+        # 同尺寸的 PNG 仅改最后一个像素，检查是否扫描了整张图的透明度。
+        $bitmap.SetPixel(91, 75, [Drawing.Color]::FromArgb(128, $bitmap.GetPixel(91, 75)))
+        $memory.SetLength(0)
+        $bitmap.Save($memory, [Drawing.Imaging.ImageFormat]::Png)
+        $alphaLogo = $memory.ToArray()
     } finally { $memory.Dispose(); $bitmap.Dispose() }
 
     $club = 'graphics/pictures/club/676/logo'
@@ -113,6 +132,49 @@ try {
     foreach ($name in $originals.Keys) { Write-Sample "$folder\$name" $originals[$name] }
     $null = [IO.Directory]::CreateDirectory($exports)
 
+    $codecRoot = Join-Path $temp.FullName '编码对照'
+    $codecs = [ordered]@{ performance = 'Zstd'; space = 'Crunch' }
+    $inputs = @()
+    $frames = @{}
+    foreach ($mode in $codecs.Keys) {
+        $opaque = "$mode/opaque.png"
+        $alpha = "$mode/alpha.png"
+        Write-Sample "$codecRoot\$opaque" $oldLogo
+        Write-Sample "$codecRoot\$alpha" $alphaLogo
+        $file = "$exports\$mode.bin"
+        $inputs += $file
+        $null = Invoke-ConverterTest @('--convert', $codecRoot, '--only', $mode, '--compression', $mode, '--output', $file)
+        $entries = Assert-Pack $file @($opaque, $alpha)
+        $bytes = [IO.File]::ReadAllBytes($file)
+        foreach ($image in $entries.Images) {
+            $prefix = if ($image.Path -ceq $opaque) { 'Bc1' } else { 'Bc3' }
+            $frames[$image.Path] = @{ Codec = $prefix + $codecs[$mode]; Image = $image; Bytes = $bytes }
+        }
+    }
+    $null = Invoke-ConverterTest @('--convert', $codecRoot, '--compression', 'unknown', '--preview') 1
+    if ($V2Converter) {
+        # 2.0 的不透明图片仍是 BC3，与新编码的同内容 BC1 一并保留。
+        $v2File = "$exports\v2.bin"
+        $v2Image = 'v2/opaque.png'
+        Write-Sample "$codecRoot\$v2Image" $oldLogo
+        $v2App = (Get-Item -LiteralPath $V2Converter).FullName
+        $null = Invoke-ConverterTest @('--convert', $codecRoot, '--only', 'v2', '--output', $v2File) 0 $v2App
+        $oldIndex = Assert-Pack $v2File @($v2Image)
+        $v2Bytes = [IO.File]::ReadAllBytes($v2File)
+        if ([BitConverter]::ToInt32($v2Bytes, 8) -ne 2) { throw 'Expected a v2 converter.' }
+        $frames[$v2Image] = @{ Codec = 'Bc3Zstd'; Image = $oldIndex.Images[0]; Bytes = $v2Bytes }
+        $inputs += $v2File
+    }
+    $codecPack = "$exports\混合编码.bin"
+    $null = Invoke-ConverterTest (@('--merge') + $inputs + @('--output', $codecPack))
+    Assert-CodecPack $codecPack $frames
+    $splitPack = "$exports\拆分编码.bin"
+    $null = Invoke-ConverterTest @('--split', $codecPack, '--only', 'space', '--output', $splitPack)
+    $spaceFrames = @{}
+    foreach ($key in ($frames.Keys -like 'space/*')) { $spaceFrames[$key] = $frames[$key] }
+    Assert-CodecPack $splitPack $spaceFrames
+    'PASS: opaque and transparent textures, mixed codecs and compressed frame preservation.'
+
     $selection = @('--convert', $folder, '--only', 'faces', '--only', 'faces/图包', '--only', 'pictures')
     $null = Invoke-ConverterTest ($selection + '--separate')
     if (Compare-Object @('faces.bin', 'pictures.bin') (Get-ChildItem -LiteralPath $pack -Force).Name) {
@@ -137,6 +199,8 @@ try {
     $null = Invoke-ConverterTest ($selection + @('--output', $main))
     $base = Assert-Pack $main $images $maps
     if ($base.Frames -ne 2) { throw 'Copies of identical content must share one frame.' }
+    $defaultLogo = $base.Images | Where-Object Path -CEQ $maps[$club]
+    if ($defaultLogo.Codec -cne 'Bc1Zstd') { throw 'Expected performance mode by default.' }
     $before = [IO.File]::ReadAllBytes($main)
     $null = Invoke-ConverterTest ($selection + @('--output', $main)) 1
     Assert-Unchanged $main $before
@@ -247,7 +311,7 @@ try {
     $bothBytes = [IO.File]::ReadAllBytes($alias)
     $old = $both.Resources | Where-Object Target -CEQ $club
     $new = $both.Resources | Where-Object Target -CEQ $other
-    Assert-Frame $before ($base.Images | Where-Object Path -CEQ $maps[$club]) $bothBytes $both.Images[$old.Image]
+    Assert-Frame $before $defaultLogo $bothBytes $both.Images[$old.Image]
     Assert-Frame $patchBytes $patch.Images[0] $bothBytes $both.Images[$new.Image]
 
     $target = "$exports\追加.bin"

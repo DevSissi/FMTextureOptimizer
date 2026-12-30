@@ -10,7 +10,7 @@ using UnityEngine.ResourceManagement.ResourceProviders;
 
 namespace FMTextureOptimizer;
 
-[BepInPlugin(Id, "FM Texture Optimizer", "2.0.1")]
+[BepInPlugin(Id, "FM Texture Optimizer", "2.1.0")]
 public sealed class SharePlugin : BasePlugin
 {
     private const string Id = "fm27.facepacklab";
@@ -28,14 +28,14 @@ public sealed class SharePlugin : BasePlugin
             var library = Path.Combine(Path.GetDirectoryName(assembly.Location)!, "native", "libzstd.dll");
             if (!File.Exists(library)) throw new FileNotFoundException("Missing native/libzstd.dll.");
             NativeLibrary.SetDllImportResolver(assembly, Resolve);
-            // 首次启用先确认随包的库可以解码，避免玩家打开头像时才发现缺少依赖。
+            // 旧包只依赖 Zstd。首次读取 Crunch 帧时再加载转码库。
             _ = ZstdVersion();
             TextureApi.Initialize(Environment.CurrentManagedThreadId, Log.LogInfo, Log.LogWarning);
             instance = this;
             hooks.Patch(AccessTools.Method(typeof(LocalTextureResourceProvider), nameof(LocalTextureResourceProvider.Provide)),
                 prefix: new HarmonyMethod(typeof(SharePlugin), nameof(Supply)),
                 finalizer: new HarmonyMethod(typeof(SharePlugin), nameof(RestorePath)));
-            Log.LogInfo("Ready. BC3 + Zstd texture lookup enabled.");
+            Log.LogInfo("Ready. BC1/BC3 texture lookup enabled.");
             try
             {
                 hooks.Patch(AccessTools.Method(typeof(EnumerateLocalAssetsOp), nameof(EnumerateLocalAssetsOp.LocateConfigs)),
@@ -60,7 +60,7 @@ public sealed class SharePlugin : BasePlugin
 
     private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? options)
     {
-        if (name != "libzstd.dll") return IntPtr.Zero;
+        if (name is not ("libzstd.dll" or "fmtocrunch.dll")) return IntPtr.Zero;
         return NativeLibrary.Load(Path.Combine(Path.GetDirectoryName(assembly.Location)!, "native", name));
     }
 
@@ -141,7 +141,7 @@ public sealed class SharePlugin : BasePlugin
         // 每个请求取得独立纹理。Complete 后由 FM 的 Release 销毁，不加入插件缓存，也不能二次提交。
         __0.Complete(texture, true, null);
         if (++plugin.hits <= 3)
-            plugin.Log.LogInfo($"Game hit {plugin.hits}: {info.BinPath} -> {info.RelativePath} (bc3zstd)");
+            plugin.Log.LogInfo($"Game hit {plugin.hits}: {info.BinPath} -> {info.RelativePath} ({info.Frame.Codec})");
         return false;
     }
 

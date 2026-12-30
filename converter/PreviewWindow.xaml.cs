@@ -22,11 +22,11 @@ public partial class PreviewWindow : Window
         Info.ToolTip = pair.Path;
         int w = pair.Original.PixelWidth, h = pair.Original.PixelHeight;
         Dimensions.Text = $"{w} × {h}";
-        string size = $"{pair.Bytes:N0} 字节";
+        string size = $"{pair.Frame.Length:N0} 字节";
         if (pair.LibraryOnly)
         {
             RightTitle.Visibility = RightPane.Visibility = Visibility.Collapsed;
-            LeftTitle.Text = "图包中的第一张图片 · BC3";
+            LeftTitle.Text = $"图包中的第一张图片 · {pair.CodecName}";
             Grid.SetColumnSpan(LeftTitle, 3);
             Grid.SetColumnSpan(LeftPane, 3);
             Width = 580;
@@ -34,10 +34,11 @@ public partial class PreviewWindow : Window
         }
         else
         {
+            RightTitle.Text = $"转换后 · {pair.CodecName}";
             After.Source = pair.Converted;
             Hint.Text = $"两侧同步缩放和滚动。转换后压缩帧大小 {size}。";
-            if (w != pair.PackedWidth || h != pair.PackedHeight)
-                Hint.Text += $"纹理已补齐到 {pair.PackedWidth} × {pair.PackedHeight}，这里仅对照原图区域。";
+            if (w != pair.Frame.Width || h != pair.Frame.Height)
+                Hint.Text += $"纹理已补齐到 {pair.Frame.Width} × {pair.Frame.Height}，这里仅对照原图区域。";
         }
         Height = Math.Min(Height, SystemParameters.WorkArea.Height * .9);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width * .95);

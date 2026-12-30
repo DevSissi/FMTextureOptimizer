@@ -9,10 +9,15 @@ using PixelFormat = BCnEncoder.Encoder.PixelFormat;
 
 namespace FMTextureOptimizer.Converter;
 
-internal readonly record struct EncodedImage(int Width, int Height, byte[] Payload, bool Corrected,
-    PortraitKind Portrait = PortraitKind.Unknown);
+internal enum CompressionMode { Performance, Space }
 
-// 每个编码槽独占可复用缓冲区。BC3 各级都从未压缩的上一级缩小。
+internal readonly record struct EncodedImage(int Width, int Height, byte[] Payload, bool Corrected,
+    PortraitKind Portrait = PortraitKind.Unknown, FrameCodec Codec = FrameCodec.Bc3Zstd)
+{
+    internal BinFrame Frame => new(0, Payload.Length, Width, Height, 0, Codec);
+}
+
+// 每个编码槽独占可复用缓冲区。两种模式都从未压缩的上一级缩小。
 internal sealed class PortraitEncoder
 {
     private readonly BcEncoder encoder = new(CompressionFormat.Bc3);
@@ -25,7 +30,11 @@ internal sealed class PortraitEncoder
         encoder.Options.IsParallel = false;
     }
 
-    internal EncodedImage Encode(byte[] bytes, CancellationToken cancel, out BitmapSource original, bool classify = false)
+    internal static bool UsesCrunch(CompressionMode mode, int width, int height) =>
+        mode == CompressionMode.Space && Math.Max(width, height) <= FrameDecoder.CrunchMaxDimension;
+
+    internal EncodedImage Encode(byte[] bytes, CancellationToken cancel, out BitmapSource original, bool classify = false,
+        CompressionMode mode = CompressionMode.Performance, bool forceBc3 = false)
     {
         original = ReadSource(bytes, out bool corrected);
         int width = RoundBlock(original.PixelWidth), height = RoundBlock(original.PixelHeight);
@@ -38,9 +47,20 @@ internal sealed class PortraitEncoder
         {
             throw new BadImageException("Windows could not read the image pixels.", ex);
         }
-        int total = checked((int)BinFrame.ChainBytes(width, height));
-        Ensure(ref chain, total);
-        Ensure(ref flipped, checked(width * height * 4));
+        // 原件核验须重现旧版 BC3。新图按实际画布选格式，补齐的透明边也要保留。
+        bool bc1 = !forceBc3 && IsOpaque(top.AsSpan(0, stride * height));
+        bool crunch = !forceBc3 && UsesCrunch(mode, width, height);
+        var codec = (crunch, bc1) switch
+        {
+            (false, false) => FrameCodec.Bc3Zstd,
+            (false, true) => FrameCodec.Bc1Zstd,
+            (true, false) => FrameCodec.Bc3Crunch,
+            (true, true) => FrameCodec.Bc1Crunch
+        };
+        int bc3Bytes = checked((int)BinFrame.ChainBytes(width, height));
+        // BC3 每个填充后的像素恰占 1 字节，四倍是紧凑 RGBA 链的上界。
+        Ensure(ref chain, crunch ? checked(4 * bc3Bytes) : bc1 ? bc3Bytes / 2 : bc3Bytes);
+        if (!crunch) Ensure(ref flipped, stride * height);
         Ensure(ref next, checked(Math.Max(1, width / 2) * Math.Max(1, height / 2) * 4));
 
         int w = width, h = height, offset = 0;
@@ -48,20 +68,8 @@ internal sealed class PortraitEncoder
         while (true)
         {
             cancel.ThrowIfCancellationRequested();
-            // 图像逻辑行自上而下，Unity 原始纹理从底行开始。块尾复制末列、末行。
-            int pw = RoundBlock(w), ph = RoundBlock(h);
-            for (int y = 0; y < ph; y++)
-            {
-                int src = Math.Max(0, h - 1 - y) * w * 4;
-                int dst = y * pw * 4;
-                Buffer.BlockCopy(source, src, flipped, dst, w * 4);
-                for (int x = w; x < pw; x++)
-                    Buffer.BlockCopy(source, src + 4 * (w - 1), flipped, dst + x * 4, 4);
-            }
-            var blocks = encoder.EncodeToRawBytes(flipped.AsSpan(0, pw * ph * 4), pw, ph, PixelFormat.Bgra32)[0];
-            if (blocks.Length != pw * ph) throw new InvalidDataException("Unexpected BC3 block count.");
-            blocks.CopyTo(chain, offset);
-            offset += blocks.Length;
+            offset += crunch ? WriteRgba(source, w, h, chain.AsSpan(offset))
+                             : WriteBlocks(source, w, h, chain.AsSpan(offset), bc1);
             if (w == 1 && h == 1) break;
             int dw = Math.Max(1, w / 2), dh = Math.Max(1, h / 2);
             Downsample(source, w, h, target, dw, dh);
@@ -69,13 +77,92 @@ internal sealed class PortraitEncoder
             w = dw;
             h = dh;
         }
-        if (offset != total) throw new InvalidDataException("Unexpected mip chain length.");
-        var payload = Zstd.Compress(chain, total);
-        BinFormat.VerifyFrame(new(0, payload.Length, width, height, 0), payload, ref check);
-        if (!chain.AsSpan(0, total).SequenceEqual(check.AsSpan(0, total)))
+        cancel.ThrowIfCancellationRequested();
+        byte[] payload;
+        if (crunch) payload = CrunchEncoder.Compress(chain, offset, width, height, bc1);
+        else if (bc1)
+        {
+            // 缩略层已全部编码，可以复用翻转缓冲区存放分量。
+            int length = Bc1Planes.ByteCount(offset);
+            Bc1Planes.Split(chain.AsSpan(0, offset), flipped.AsSpan(0, length));
+            payload = Zstd.Compress(flipped, length, 10);
+        }
+        else payload = Zstd.Compress(chain, offset, 3);
+
+        cancel.ThrowIfCancellationRequested();
+        var image = new EncodedImage(width, height, payload, corrected, Codec: codec);
+        BinFormat.VerifyFrame(image.Frame, payload, ref check);
+        if (!crunch && !chain.AsSpan(0, offset).SequenceEqual(check.AsSpan(0, image.Frame.DecodedBytes)))
             throw new InvalidDataException("Zstd round-trip mismatch.");
-        var portrait = classify ? PortraitClassifier.Classify(chain.AsSpan(0, total), width, height) : PortraitKind.Unknown;
-        return new(width, height, payload, corrected, portrait);
+        if (!classify) return image;
+        var portrait = bc1 ? PortraitKind.FullCard : PortraitClassifier.Classify(check, width, height);
+        return image with { Portrait = portrait };
+    }
+
+    private static bool IsOpaque(ReadOnlySpan<byte> pixels)
+    {
+        for (int i = 3; i < pixels.Length; i += 4)
+            if (pixels[i] != 255) return false;
+        return true;
+    }
+
+    // Crunch 接受底行在前的紧凑 RGBA，各层的块边界由原生编码器处理。
+    private static int WriteRgba(byte[] source, int w, int h, Span<byte> destination)
+    {
+        int pos = 0;
+        for (int y = h - 1; y >= 0; y--)
+        {
+            int src = y * w * 4;
+            for (int x = 0; x < w; x++, src += 4)
+            {
+                destination[pos++] = source[src + 2];
+                destination[pos++] = source[src + 1];
+                destination[pos++] = source[src];
+                destination[pos++] = source[src + 3];
+            }
+        }
+        return pos;
+    }
+
+    private int WriteBlocks(byte[] source, int w, int h, Span<byte> destination, bool bc1)
+    {
+        // 图像逻辑行自上而下，Unity 原始纹理从底行开始。块尾复制末列、末行。
+        int pw = RoundBlock(w), ph = RoundBlock(h);
+        for (int y = 0; y < ph; y++)
+        {
+            int src = Math.Max(0, h - 1 - y) * w * 4;
+            int dst = y * pw * 4;
+            Buffer.BlockCopy(source, src, flipped, dst, w * 4);
+            for (int x = w; x < pw; x++)
+                Buffer.BlockCopy(source, src + 4 * (w - 1), flipped, dst + x * 4, 4);
+        }
+        var blocks = encoder.EncodeToRawBytes(flipped.AsSpan(0, pw * ph * 4), pw, ph, PixelFormat.Bgra32)[0];
+        if (blocks.Length != pw * ph) throw new InvalidDataException("Unexpected BC3 block count.");
+        if (!bc1)
+        {
+            blocks.AsSpan().CopyTo(destination);
+            return blocks.Length;
+        }
+
+        // 复用 BC3 颜色块，保持现版画质。交换端点时同时交换索引 0、1 及 2、3，
+        // 使 BC1 保持四色模式。等色端点只选索引 0，避免索引 3 被解释为透明。
+        // https://learn.microsoft.com/windows/win32/direct3d10/d3d10-graphics-programming-guide-resources-block-compression
+        var srcWords = MemoryMarshal.Cast<byte, uint>(blocks.AsSpan());
+        var dstWords = MemoryMarshal.Cast<byte, uint>(destination);
+        for (int i = 0; i < srcWords.Length; i += 4)
+        {
+            uint pair = srcWords[i + 2], indices = srcWords[i + 3];
+            uint a = pair & 0xffff, b = pair >> 16;
+            if (a < b)
+            {
+                pair = (a << 16) | b;
+                indices ^= 0x55555555;
+            }
+            else if (a == b) indices = 0;
+            dstWords[i / 2] = pair;
+            dstWords[i / 2 + 1] = indices;
+        }
+        return blocks.Length / 2;
     }
 
     private static int RoundBlock(int n) => checked(n + 3) & ~3;
@@ -109,12 +196,12 @@ internal sealed class PortraitEncoder
         bytes.AsSpan(8, 4).SequenceEqual("WEBP"u8);
 
     // 批次调度只看文件头。JPEG 逐段跳到帧头，忽略 APP 段内可能存在的缩略图。
-    internal static (int Width, int Height) Dimensions(byte[] bytes)
+    internal static (int Width, int Height) Dimensions(byte[] bytes, long? fileLength = null)
     {
         if (PngCompatibility.HasSignature(bytes))
             return (BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16)),
                     BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20)));
-        if (IsWebP(bytes)) return WebPDimensions(bytes);
+        if (IsWebP(bytes)) return WebPDimensions(bytes, fileLength);
         if (bytes is not [0xff, 0xd8, 0xff, ..]) return default;
         for (int pos = 2; pos < bytes.Length && bytes[pos] == 0xff;)
         {
@@ -133,7 +220,7 @@ internal sealed class PortraitEncoder
     }
 
     // 图包可能给 WebP 或 JPEG 沿用 .png 文件名。以内容选择解码器，原路径仍用于游戏映射。
-    private static BitmapSource ReadSource(byte[] bytes, out bool corrected)
+    internal static BitmapSource ReadSource(byte[] bytes, out bool corrected)
     {
         corrected = false;
         try
@@ -211,11 +298,11 @@ internal sealed class PortraitEncoder
     [DllImport("libwebp.dll", CallingConvention = CallingConvention.Cdecl)]
     private static extern void WebPIDelete(IntPtr decoder);
 
-    private static (int Width, int Height) WebPDimensions(byte[] bytes)
+    private static (int Width, int Height) WebPDimensions(byte[] bytes, long? fileLength = null)
     {
         try
         {
-            if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)) > bytes.Length - 8 ||
+            if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)) > (fileLength ?? bytes.Length) - 8 ||
                 WebPGetInfo(bytes, (nuint)bytes.Length, out int width, out int height) == 0)
                 throw new BadImageException("Invalid WebP header.");
             if (bytes.Length > 20 && bytes.AsSpan(12, 4).SequenceEqual("VP8X"u8) && (bytes[20] & 2) != 0)
@@ -300,10 +387,10 @@ internal static class Zstd
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern nuint ZSTD_compress([Out] byte[] dst, nuint capacity, byte[] src, nuint length, int level);
 
-    internal static byte[] Compress(byte[] source, int length)
+    internal static byte[] Compress(byte[] source, int length, int level)
     {
         var output = GC.AllocateUninitializedArray<byte>(checked((int)ZSTD_compressBound((nuint)length)));
-        nuint size = ZSTD_compress(output, (nuint)output.Length, source, (nuint)length, 3);
+        nuint size = ZSTD_compress(output, (nuint)output.Length, source, (nuint)length, level);
         if (size > (nuint)output.Length) throw new InvalidDataException("Zstd compression failed.");
         return output.AsSpan(0, (int)size).ToArray();
     }

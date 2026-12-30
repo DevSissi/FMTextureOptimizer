@@ -105,12 +105,13 @@ internal sealed class OriginalImages : IDisposable
 
         internal byte[]? Match(IBinSource source, int index, string path, CancellationToken token)
         {
+            var frame = source.Frames[index];
+            if (frame.Codec != FrameCodec.Bc3Zstd) return null;
             byte[] bytes = File.ReadAllBytes(path);
             byte[] digest = SHA256.HashData(bytes);
             EncodedImage encoded;
-            try { encoded = encoder.Encode(bytes, token, out _); }
+            try { encoded = encoder.Encode(bytes, token, out _, forceBc3: true); }
             catch (BadImageException) { return null; }
-            var frame = source.Frames[index];
             if (frame.Width != encoded.Width || frame.Height != encoded.Height) return null;
             if (compressed.Length < frame.Length) compressed = GC.AllocateUninitializedArray<byte>(frame.Length);
             var payload = compressed.AsSpan(0, frame.Length);
@@ -120,7 +121,7 @@ internal sealed class OriginalImages : IDisposable
             // 不同的 Zstd 版本和压缩级别可以对应完全相同的纹理。
             BinFormat.VerifyFrame(frame, payload, ref archived);
             BinFormat.VerifyFrame(frame with { Length = encoded.Payload.Length }, encoded.Payload, ref current);
-            int count = checked((int)BinFrame.ChainBytes(frame.Width, frame.Height));
+            int count = frame.DecodedBytes;
             return archived.AsSpan(0, count).SequenceEqual(current.AsSpan(0, count)) ? digest : null;
         }
     }

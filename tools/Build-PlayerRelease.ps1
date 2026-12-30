@@ -36,7 +36,8 @@ if ((Test-Path -LiteralPath $zip) -or (Test-Path -LiteralPath $app)) {
 # ZIP 保留从游戏根目录起的完整路径，不包含游戏程序集和开发机配置。
 $target = 'BepInEx/plugins/FMTextureOptimizer'
 $files = [ordered]@{}
-foreach ($name in 'FMTextureOptimizer.dll', 'native/libzstd.dll', 'native/LICENSE.zstd.txt') {
+foreach ($name in 'FMTextureOptimizer.dll', 'native/libzstd.dll', 'native/LICENSE.zstd.txt',
+         'native/fmtocrunch.dll', 'native/LICENSE.crunch.txt') {
     $files["$target/$name"] = Join-Path $plugin $name
 }
 foreach ($lib in 'BepInEx','Il2CppInterop','HarmonyX','Harmony') {

@@ -9,9 +9,16 @@ namespace FMTextureOptimizer;
 // 路径相对于图包根目录，统一用 "/"。路径可重名，映射只通过序号引用图像和配置。
 internal enum PortraitKind : byte { Unknown, FullCard, Cutout }
 
-internal readonly record struct BinFrame(long Offset, int Length, int Width, int Height, uint Checksum)
+// 数值写入 v3 帧表。Bc1Zstd 的端点按分量重排，解压后还要还原为 BC1 块。
+internal enum FrameCodec : byte { Bc3Zstd = 0, Bc1Zstd = 1, Bc1Crunch = 2, Bc3Crunch = 3 }
+
+internal readonly record struct BinFrame(long Offset, int Length, int Width, int Height, uint Checksum,
+                                         FrameCodec Codec = FrameCodec.Bc3Zstd)
 {
     internal int MipCount => 1 + BitOperations.Log2((uint)Math.Max(Width, Height));
+    internal bool IsBc1 => Codec is FrameCodec.Bc1Zstd or FrameCodec.Bc1Crunch;
+    internal bool IsCrunch => Codec is FrameCodec.Bc1Crunch or FrameCodec.Bc3Crunch;
+    internal int DecodedBytes => checked((int)(ChainBytes(Width, Height) / (IsBc1 ? 2 : 1)));
 
     internal static long ChainBytes(int width, int height, bool mipmaps = true)
     {

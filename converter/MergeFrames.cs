@@ -31,8 +31,9 @@ internal sealed class MergeFrames(int capacity)
         }
     }
 
-    private static (int Width, int Height, int Length) Shape(BinFrame frame) =>
-        (frame.Width, frame.Height, frame.Length);
+    private readonly record struct FrameShape(int Width, int Height, int Length, FrameCodec Codec);
+
+    private static FrameShape Shape(BinFrame frame) => new(frame.Width, frame.Height, frame.Length, frame.Codec);
 
     internal bool Identical(int a, int b)
     {
@@ -44,13 +45,13 @@ internal sealed class MergeFrames(int capacity)
                sources[a].Read(ref current).SequenceEqual(sources[b].Read(ref other));
     }
 
-    // 旧包没有帧校验值。只为尺寸与压缩长度相同的候选读取数据，避免预览时顺序读完整包。
+    // 旧包没有帧校验值。只为编码、尺寸与压缩长度相同的候选读取数据，避免预览时顺序读完整包。
     internal List<MergeFrame> Compact(List<BinImage> images, CancellationToken token)
     {
         var used = new bool[sources.Count];
         foreach (var image in images) used[image.Frame] = true;
-        var sizes = new HashSet<(int, int, int)>();
-        var duplicates = new HashSet<(int, int, int)>();
+        var sizes = new HashSet<FrameShape>();
+        var duplicates = new HashSet<FrameShape>();
         for (int i = 0; i < sources.Count; i++)
         {
             if (!used[i]) continue;
@@ -61,7 +62,7 @@ internal sealed class MergeFrames(int capacity)
         // 候选链只指向已整理完的前缀，可以复用帧表，不再复制全部来源。
         int count = 0;
         var remap = new int[sources.Count];
-        var candidates = new Dictionary<((int, int, int), uint), int>();
+        var candidates = new Dictionary<(FrameShape, uint), int>();
         var next = new int[sources.Count];
         for (int i = 0; i < sources.Count; i++)
         {

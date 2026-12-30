@@ -106,7 +106,8 @@ internal sealed class JobBatch(JobStatus status) : IDisposable
         var encoded = new EncodeResult(0, [], []);
         if (output.Source is { } selection)
         {
-            encoded = Archive.Encode(selection, () => BeginWrite(staging), token, progress, plan.LowMemory);
+            encoded = Archive.Encode(selection, () => BeginWrite(staging), token, progress, plan.LowMemory,
+                plan.Compression);
             if (encoded.Converted == 0)
                 return new(output.Destination, 0, 0, sourceBytes, 0, encoded.Skipped, encoded.Normalized, null);
             temporary[staging] = JobStamp.Read(staging);

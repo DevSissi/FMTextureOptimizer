@@ -28,7 +28,8 @@ internal sealed class MergePlan
         var clock = Stopwatch.StartNew();
         var portraits = Mappings.Where(m => ResourceKeys.IsPortrait(m.Resource))
             .Select(m => m.Image)
-            .Where(i => images[i].Portrait == PortraitKind.Unknown && frames[images[i].Frame].Info.Checksum == 0)
+            .Where(i => images[i].Portrait == PortraitKind.Unknown &&
+                frames[images[i].Frame].Info is { Checksum: 0, Codec: FrameCodec.Bc3Zstd })
             .Distinct().ToLookup(i => images[i].Frame);
         byte[] buffer = [], decoded = [];
         for (int i = 0; i < frames.Count; i++)
@@ -43,12 +44,12 @@ internal sealed class MergePlan
                 BinFormat.VerifyFrame(info, compressed, ref decoded);
                 foreach (int image in portraits[i])
                 {
-                    var data = decoded.AsSpan(0, checked((int)BinFrame.ChainBytes(info.Width, info.Height)));
+                    var data = decoded.AsSpan(0, info.DecodedBytes);
                     var kind = PortraitClassifier.Classify(data, info.Width, info.Height, images[image].Path);
                     images[image] = images[image] with { Portrait = kind };
                 }
             }
-            writer.AddFrame(info.Width, info.Height, compressed);
+            writer.AddFrame(info.Width, info.Height, compressed, info.Codec);
             if (i + 1 == frames.Count || clock.ElapsedMilliseconds >= 120)
             {
                 progress.Report(new(Phase.Merging, i + 1, frames.Count, destination));

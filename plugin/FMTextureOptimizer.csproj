@@ -3,7 +3,7 @@
     <Configurations>Debug;Release;ReleaseShare</Configurations>
     <TargetFramework>net6.0</TargetFramework>
     <LangVersion>11.0</LangVersion>
-    <Version>2.0.1</Version>
+    <Version>2.1.0</Version>
     <Product>FM Texture Optimizer</Product>
     <AssemblyName>FMTextureOptimizer</AssemblyName>
     <RootNamespace>FMTextureOptimizer</RootNamespace>
@@ -27,6 +27,7 @@
   <Target Name="CheckLocalReferences" BeforeTargets="ResolveReferences">
     <Error Condition="!Exists('$(Interop)/SI.Core.dll')" Text="Set FM_GAME_DIR to the FM27 installation after BepInEx has generated interop assemblies." />
     <Error Condition="!Exists('native/libzstd.dll') or !Exists('native/LICENSE.zstd.txt')" Text="Run Get-NativeLibraries.ps1 before building." />
+    <Error Condition="!Exists('native/fmtocrunch.dll') or !Exists('native/LICENSE.crunch.txt')" Text="Run tools/crunch/Build-Crunch.ps1 before building." />
   </Target>
   <ItemGroup>
     <Reference Include="0Harmony" HintPath="$(Core)/0Harmony.dll" Private="false" />
@@ -41,5 +42,6 @@
     <Compile Include="../shared/*.cs" Link="%(Filename)%(Extension)" />
     <Reference Include="SI.Addressables" HintPath="$(Interop)/SI.Addressables.dll" Private="false" />
     <None Include="native/libzstd.dll;native/LICENSE.zstd.txt" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="native/fmtocrunch.dll;native/LICENSE.crunch.txt" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

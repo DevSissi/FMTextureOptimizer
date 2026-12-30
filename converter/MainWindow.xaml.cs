@@ -182,6 +182,8 @@ public partial class MainWindow : Window
         RefreshButton.IsEnabled = !string.IsNullOrWhiteSpace(SourceFolder.Text);
         ManageButton.IsEnabled = ConvertTab.IsEnabled = !running;
         ModeRow.IsEnabled = !running;
+        CompressionBar.IsEnabled = !running;
+        SampleButton.IsEnabled = !running && selection != null && folders.Length > 0;
         ChildrenButton.IsEnabled = !running;
         SettingsButton.IsEnabled = !running;
     }
@@ -243,6 +245,7 @@ public partial class MainWindow : Window
     private void OnClosing(object? sender, CancelEventArgs e)
     {
         preview?.Cancel();
+        estimating?.Cancel();
         closing = true;
         dialog?.TrySetResult(false);
         if (active == null) return;
@@ -371,6 +374,7 @@ public partial class MainWindow : Window
             DialogBody.Text = body;
             DialogBody.Visibility = Visible(body.Length > 0);
             DialogReject.Visibility = Visible(action != null);
+            DialogReject.Content = editor == SampleTable ? "关闭" : "取消";
             DialogAccept.Content = action ?? "关闭";
             DialogAccept.SetResourceReference(Control.BackgroundProperty, destructive ? "Alert" : "Fill");
             Details.Text = details;

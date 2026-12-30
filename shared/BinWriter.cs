@@ -15,10 +15,10 @@ internal sealed class BinWriter : IDisposable
         file.Position = BinFormat.HeaderSize;
     }
 
-    /// <summary>原样写入一张 BC3 完整 mip 链的 Zstd 帧，返回可供多个图像条目引用的序号。</summary>
-    internal int AddFrame(int width, int height, ReadOnlySpan<byte> compressed)
+    /// <summary>原样写入完整 mip 链的压缩帧，返回可供多个图像条目引用的序号。</summary>
+    internal int AddFrame(int width, int height, ReadOnlySpan<byte> compressed, FrameCodec codec = FrameCodec.Bc3Zstd)
     {
-        var frame = new BinFrame(file.Position, compressed.Length, width, height, BinFormat.Checksum(compressed));
+        var frame = new BinFrame(file.Position, compressed.Length, width, height, BinFormat.Checksum(compressed), codec);
         BinFormat.Validate(frame);
         file.Write(compressed);
         frames.Add(frame);
@@ -65,6 +65,7 @@ internal sealed class BinWriter : IDisposable
             writer.Write(frame.Height);
             writer.Write(frame.Checksum);
             writer.Write((byte)frame.MipCount);
+            writer.Write((byte)frame.Codec);
         }
 
         var used = new bool[frames.Count];
