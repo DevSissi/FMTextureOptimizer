@@ -7,18 +7,43 @@ namespace FMTextureOptimizer;
 /// <summary>只加载 BIN 索引。每次读取使用独立的文件偏移和调用者提供的缓冲区，允许并行读帧。</summary>
 internal sealed class BinFile : IBinSource
 {
+    private enum ReadMode { Summary, Verification, Originals, Full }
+
     private readonly FileStream file;
+    private readonly BinHeader header;
+    private readonly BinMapping[] mappings;
     public string FilePath => file.Name;
     public IReadOnlyList<BinFrame> Frames { get; }
     public IReadOnlyList<BinImage> Images { get; }
     public IReadOnlyList<BinConfig> Configs { get; }
-    public IReadOnlyList<BinMapping> Mappings { get; }
+    public IReadOnlyList<BinMapping> Mappings => mappings ?? throw new InvalidOperationException("Mappings were not retained.");
 
-    internal static BinFile Open(string path)
+    internal static BinFile Open(string path) => Open(path, ReadMode.Full, CancellationToken.None);
+
+    /// <summary>核对原件时仍校验全部映射，但不保留映射表，不能通过 Mappings 取回。</summary>
+    internal static BinFile OpenForOriginals(string path, CancellationToken token) => Open(path, ReadMode.Originals, token);
+
+    /// <summary>校验完整索引，仅返回头部统计。</summary>
+    internal static BinHeader Inspect(string path, CancellationToken token)
     {
+        using var source = Open(path, ReadMode.Summary, token);
+        return source.header;
+    }
+
+    /// <summary>校验完整索引和全部纹理。回读每一帧时只需保留帧表。</summary>
+    internal static (int Count, long Bytes) VerifyContents(string path, CancellationToken token, Action<int, int> progress)
+    {
+        using var source = Open(path, ReadMode.Verification, token);
+        source.Verify(token, progress);
+        return (source.header.Images, source.file.Length);
+    }
+
+    private static BinFile Open(string path, ReadMode mode, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
         var source = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 1,
             FileOptions.RandomAccess);
-        try { return new BinFile(source); }
+        try { return new BinFile(source, mode, token); }
         catch
         {
             source.Dispose();
@@ -26,71 +51,76 @@ internal sealed class BinFile : IBinSource
         }
     }
 
-    private BinFile(FileStream file)
+    private BinFile(FileStream file, ReadMode mode, CancellationToken token)
     {
         this.file = file;
         Span<byte> data = stackalloc byte[BinFormat.HeaderSize];
         ReadExactly(file.SafeFileHandle, data, 0);
-        var header = BinHeader.Read(data, file.Length);
+        header = BinHeader.Read(data, file.Length);
         file.Position = header.IndexOffset;
         var index = new BinIndex(file);
         using var reader = new BinaryReader(new BufferedStream(index, BinIndex.BufferSize), BinFormat.Utf8);
 
-        var frames = new BinFrame[header.Frames];
+        var frames = mode == ReadMode.Summary ? null : new BinFrame[header.Frames];
         long offset = BinFormat.HeaderSize;
-        for (int i = 0; i < frames.Length; i++)
+        for (int i = 0; i < header.Frames; i++)
         {
+            token.ThrowIfCancellationRequested();
             var frame = new BinFrame(reader.ReadInt64(), reader.ReadInt32(), reader.ReadInt32(),
                 reader.ReadInt32(), reader.ReadUInt32());
             BinFormat.Validate(frame);
             if (frame.Offset != offset || frame.Length > header.IndexOffset - offset || reader.ReadByte() != frame.MipCount)
                 throw new InvalidDataException("Invalid frame offset, length or mip count.");
             offset += frame.Length;
-            frames[i] = frame;
+            if (frames != null) frames[i] = frame;
         }
         if (offset != header.IndexOffset) throw new InvalidDataException("Unindexed texture data.");
         Frames = frames;
 
-        var used = new bool[frames.Length];
-        var images = new BinImage[header.Images];
-        for (int i = 0; i < images.Length; i++)
+        var used = new bool[header.Frames];
+        bool originals = mode is ReadMode.Originals or ReadMode.Full;
+        var images = originals ? new BinImage[header.Images] : null;
+        for (int i = 0; i < header.Images; i++)
         {
+            token.ThrowIfCancellationRequested();
             var image = new BinImage(reader.ReadString(), reader.ReadInt32(), reader.ReadInt64(), reader.ReadInt64(),
                 (PortraitKind)reader.ReadByte(), ReadFlag(reader) ? reader.ReadBytes(32) : null);
-            BinFormat.Validate(image, frames.Length);
+            BinFormat.Validate(image, header.Frames);
             used[image.Frame] = true;
-            images[i] = image;
+            if (images != null) images[i] = image;
         }
         if (Array.IndexOf(used, false) >= 0) throw new InvalidDataException("Unreferenced texture frame.");
         Images = images;
 
-        var configs = new BinConfig[header.Configs];
-        for (int i = 0; i < configs.Length; i++)
+        var configs = originals ? new BinConfig[header.Configs] : null;
+        for (int i = 0; i < header.Configs; i++)
         {
+            token.ThrowIfCancellationRequested();
             var config = new BinConfig(reader.ReadString(), reader.ReadInt64(), reader.ReadInt64(), ReadFlag(reader));
             BinFormat.Validate(config);
-            configs[i] = config;
+            if (configs != null) configs[i] = config;
         }
         Configs = configs;
 
         // 同一类型和款式常出现数万次。只在当前图包复用这些短串，不把路径和编号放进全局驻留池。
-        var labels = new HashSet<string>(StringComparer.Ordinal);
+        var labels = mode == ReadMode.Full ? new HashSet<string>(StringComparer.Ordinal) : null;
         string Label()
         {
             string value = reader.ReadString();
+            if (labels == null) return value;
             if (labels.TryGetValue(value, out string existing)) return existing;
             labels.Add(value);
             return value;
         }
-        var mappings = new BinMapping[header.Mappings];
-        for (int i = 0; i < mappings.Length; i++)
+        mappings = mode == ReadMode.Full ? new BinMapping[header.Mappings] : null;
+        for (int i = 0; i < header.Mappings; i++)
         {
+            token.ThrowIfCancellationRequested();
             var map = new BinMapping(reader.ReadInt32(), reader.ReadInt32(), reader.ReadString(),
                 new ResourceId(Label(), reader.ReadString(), Label(), reader.ReadString()));
-            BinFormat.Validate(map, images.Length, configs.Length);
-            mappings[i] = map;
+            BinFormat.Validate(map, header.Images, header.Configs);
+            if (mappings != null) mappings[i] = map;
         }
-        Mappings = mappings;
         if (reader.BaseStream.ReadByte() != -1 || index.Bytes != header.IndexLength || index.Checksum != header.IndexChecksum)
             throw new InvalidDataException("Invalid texture index length or checksum.");
     }

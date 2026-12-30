@@ -79,6 +79,17 @@ internal static class Program
 
     private static void Inspect(string path, bool list, CancellationToken token)
     {
+        if (!list && !Directory.Exists(path))
+        {
+            var header = BinFile.Inspect(path, token);
+            Write(new
+            {
+                Count = header.Images, Bytes = header.IndexOffset + header.IndexLength,
+                header.Frames, header.Configs, header.Mappings,
+                Images = (object?)null, Configurations = (object?)null, Resources = (object?)null
+            });
+            return;
+        }
         using IBinSource source = Directory.Exists(path) ? PackManagement.OpenLegacy(path, token) : BinFile.Open(path);
         Write(new
         {

@@ -118,10 +118,14 @@ internal static partial class PackManagement
         var info = new PackInfo(path, enabled, legacy, 0, null, []);
         try
         {
-            if (!legacy && !IsBin(path)) throw new InvalidDataException("Expected a .bin or .bin.disabled file.");
-            using var source = info.Open(token);
-            IReadOnlyList<string> files = source is LegacyBin old ? old.Files : [path];
-            return info with { Count = source.Images.Count, Parts = files.Select(PackPart.Read).ToArray() };
+            if (!legacy)
+            {
+                if (!IsBin(path)) throw new InvalidDataException("Expected a .bin or .bin.disabled file.");
+                var header = BinFile.Inspect(path, token);
+                return info with { Count = header.Images, Parts = [PackPart.Read(path)] };
+            }
+            using var old = OpenLegacy(path, token);
+            return info with { Count = old.Images.Count, Parts = old.Files.Select(PackPart.Read).ToArray() };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
             JsonException or FormatException or OverflowException or KeyNotFoundException or
@@ -145,21 +149,36 @@ internal static partial class PackManagement
 
     internal static (int Count, long Bytes) Verify(PackInfo pack, CancellationToken token, IProgress<JobProgress>? progress = null)
     {
+        if (!pack.Legacy)
+        {
+            token.ThrowIfCancellationRequested();
+            pack.RequireCurrent();
+            return VerifyStaged(pack.FilePath, token, progress);
+        }
         using var source = pack.Open(token);
         return Verify(source, token, progress);
     }
 
+    internal static (int Count, long Bytes) VerifyStaged(string path, CancellationToken token,
+        IProgress<JobProgress>? progress, string? destination = null) =>
+        BinFile.VerifyContents(path, token, VerificationProgress(destination ?? path, progress, Phase.Verifying));
+
     internal static (int Count, long Bytes) Verify(IBinSource source, CancellationToken token,
         IProgress<JobProgress>? progress = null, Phase phase = Phase.Verifying)
     {
+        source.Verify(token, VerificationProgress(source.FilePath, progress, phase));
+        return (source.Images.Count, PackJobs.InputBytes(source));
+    }
+
+    private static Action<int, int> VerificationProgress(string path, IProgress<JobProgress>? progress, Phase phase)
+    {
         var timer = Stopwatch.StartNew();
-        source.Verify(token, (current, total) =>
+        return (current, total) =>
         {
             if (current < total && timer.ElapsedMilliseconds < 120) return;
-            progress?.Report(new(phase, current, total, source.FilePath));
+            progress?.Report(new(phase, current, total, path));
             timer.Restart();
-        });
-        return (source.Images.Count, PackJobs.InputBytes(source));
+        };
     }
 
     /// <summary>停用不释放磁盘空间。启用时遇到同名文件会停止，保留两份图包。</summary>

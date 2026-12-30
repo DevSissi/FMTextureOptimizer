@@ -39,7 +39,7 @@ internal sealed class JobBatch : IDisposable
 
     private static void CheckOriginals(JobOutput output, CancellationToken token, IProgress<JobProgress>? progress)
     {
-        using var previous = BinFile.Open(output.Destination);
+        using var previous = BinFile.OpenForOriginals(output.Destination, token);
         string directory = Path.GetDirectoryName(output.Destination)!;
         string root = output.Source?.Root ?? Path.GetDirectoryName(directory) ?? directory;
         try
@@ -151,8 +151,7 @@ internal sealed class JobBatch : IDisposable
                     clock.Restart();
                 });
             }
-            using var file = BinFile.Open(item.Staging);
-            var verified = PackManagement.Verify(file, token, progress);
+            var verified = PackManagement.VerifyStaged(item.Staging, token, progress, item.Output.Destination);
             if (verified.Bytes != item.Result.OutputBytes ||
                 verified.Count != (item.Result.Stats?.Images ?? item.Result.Converted))
                 throw new InvalidDataException($"Output does not match the plan: {item.Output.Destination}");
