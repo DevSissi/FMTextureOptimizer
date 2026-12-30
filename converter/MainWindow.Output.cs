@@ -42,9 +42,9 @@ public partial class MainWindow
         mode = Enum.Parse<JobMode>((string)((ComboBoxItem)ModeBox.SelectedItem).Tag);
         ModeHint.Text = mode switch
         {
-            JobMode.Separate => "勾选父目录时，子目录一起打包。",
-            JobMode.New => "将勾选的目录合并到同一个文件。",
-            JobMode.Append => "新图优先。更改文件名或位置可另存一份。",
+            JobMode.Separate => "勾选父目录会一起打包。右键可按下一级目录分包。",
+            JobMode.New => "勾选的目录合成一份。右键可改为按下一级目录分包。",
+            JobMode.Append => "新图优先。要保留目标包，请更改文件名或输出位置。",
             JobMode.Merge => "调整合并顺序不会改变游戏中的加载顺序。",
             _ => "复制原有压缩数据，保留旧版文件。"
         };
@@ -77,12 +77,7 @@ public partial class MainWindow
         NamesRow.Visibility = Visible(multiple);
         NameBox.Text = separate ? folders.Length == 1 ? FolderName(folders[0]) : "" :
             singleNames.GetValueOrDefault(mode, AppendTarget?.Name ?? "");
-        if (multiple)
-        {
-            string sample = string.Join("、", folders.Take(2).Select(FolderName));
-            NamesSummary.Text = folders.Length > 2 ? $"{sample} 等 {folders.Length:N0} 份" : sample;
-            NamesSummary.ToolTip = string.Join("\n", folders.Select(key => $"{UiFolder.Describe(key)} → {FolderName(key)}"));
-        }
+        if (multiple) ShowSplitNames();
         ConvertLabel.Text = mode switch
         {
             JobMode.Append or JobMode.Merge => "开始合并",
@@ -91,6 +86,18 @@ public partial class MainWindow
         };
         updating = false;
         UpdateOutput();
+    }
+
+    private void ShowSplitNames()
+    {
+        var files = folders.Select(key => PackJobs.NormalizeBinName(FolderName(key).Trim())).ToArray();
+        string sample = string.Join("、", files.Take(3).Select(name => name ?? "文件名无效"));
+        NamesSummary.Text = files.Length > 3 ? sample + "…" : sample;
+        NamesSummary.ToolTip = string.Join("\n", folders.Select((key, i) =>
+            $"{UiFolder.Describe(key)} → {files[i] ?? "文件名无效"}"));
+        OutputSummary.Text = files.Contains(null) ? "请编辑无效的文件名" :
+            files.Distinct(Paths).Count() != files.Length ? "分包文件名重复，请编辑文件名" :
+            $"按目录生成 {files.Length:N0} 个 BIN";
     }
 
     private void NameChanged(object sender, TextChangedEventArgs e)
@@ -138,19 +145,46 @@ public partial class MainWindow
     {
         OutputPath.ToolTip = OutputPath.Text;
         RefreshPath();
-        var packs = InputPacks();
-        OutputSummary.Text = mode switch
-        {
-            JobMode.Merge => $"已选 {packs.Length:N0} 份图包",
-            JobMode.Append when AppendTarget == null => "请选择目标 BIN",
-            JobMode.Append when AppendTarget != null && Paths.Equals(OutputPath.Text, AppendTarget.Directory) &&
-                Paths.Equals(NameBox.Text, AppendTarget.Name) => "合并后替换目标 BIN",
-            JobMode.Migrate when packs.Length == 0 => "请选择旧版图包",
-            _ when UsesFolders && folders.Length == 0 => "请勾选图片目录",
-            _ => $"输出 {(mode == JobMode.Separate ? folders.Length : 1):N0} 个 BIN"
-        };
+        if (mode != JobMode.Separate || folders.Length <= 1) OutputSummary.Text = SingleSummary();
+        OutputSummary.ToolTip = OutputSummary.Text + "\n点击“查看输出清单”核对输出路径和替换范围。";
         UpdateEstimate();
         Buttons();
+    }
+
+    private string OutputDirectory => OutputPath.Text.Trim().Trim('"');
+
+    private string SingleSummary()
+    {
+        if (mode == JobMode.Append && AppendTarget == null) return "请选择目标 BIN";
+        if (UsesFolders && folders.Length == 0) return "请勾选图片目录";
+        if (mode == JobMode.Migrate && CurrentPack == null) return "请选择旧版图包";
+        int inputs = mode == JobMode.Merge ? rows.Count(row => row.Included) : 0;
+        if (mode == JobMode.Merge && inputs < 2) return $"已选 {inputs:N0} 个 BIN，至少勾选 2 个";
+        string? name = PackJobs.NormalizeBinName(NameBox.Text.Trim());
+        if (name == null) return "请输入有效的 BIN 文件名";
+        string directory = OutputDirectory;
+        if (!Path.IsPathFullyQualified(directory)) return "请填写完整的输出位置";
+        string destination;
+        try { destination = Path.Combine(Path.GetFullPath(directory), name); }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return "请检查输出位置";
+        }
+
+        // 输入时只比对已读图包。磁盘上的其他同名文件由输出清单和写入前的计划核对。
+        bool replaces = installed.Concat(extras).Any(pack => Paths.Equals(pack.FilePath, destination));
+        string action = mode switch
+        {
+            JobMode.Separate => "按目录生成 1 个 BIN",
+            JobMode.Merge => $"将 {inputs:N0} 个 BIN 合并为 1 个",
+            JobMode.Append => "合并为 1 个 BIN",
+            JobMode.Migrate => "迁移为 1 个 BIN",
+            _ => "合成 1 个 BIN"
+        };
+        if (replaces) return $"{action}，替换 {name}";
+        if (mode == JobMode.Append) action += "，保留目标包";
+        if (mode == JobMode.Merge) action += "，保留所选包";
+        return $"{action}  ·  {name}";
     }
 
     private void UpdateEstimate()
@@ -165,7 +199,7 @@ public partial class MainWindow
 
     private JobRequest Request()
     {
-        string output = OutputPath.Text.Trim().Trim('"');
+        string output = OutputDirectory;
         if (!Path.IsPathFullyQualified(output)) throw new ArgumentException($"Expected an absolute output path: {output}");
         return new JobRequest(mode, output, mode == JobMode.Separate ? null : NameBox.Text.Trim(),
             UsesFolders ? selection : null, UsesFolders ? folders : null, InputPacks().Select(p => p.FilePath).ToArray(),

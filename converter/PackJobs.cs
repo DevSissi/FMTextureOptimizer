@@ -63,11 +63,14 @@ internal static class PackJobs
         return BinName(string.IsNullOrEmpty(name) ? "Main" : name);
     }
 
-    private static string BinName(string name)
+    private static string BinName(string name) =>
+        NormalizeBinName(name) ?? throw new ArgumentException($"Invalid BIN file name: {name}");
+
+    internal static string? NormalizeBinName(string name)
     {
         if (string.IsNullOrWhiteSpace(name) || name is "." or ".." ||
             name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.Contains('\\') || name.Contains('/'))
-            throw new ArgumentException($"Invalid BIN file name: {name}");
+            return null;
         return name.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) ? name : name + ".bin";
     }
 

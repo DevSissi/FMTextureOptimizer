@@ -236,7 +236,7 @@ public partial class MainWindow : Window
         Stop();
     }
 
-    private string? OpenDirectory => managing ? CurrentPack?.Directory : OutputPath.Text.Trim().Trim('"');
+    private string? OpenDirectory => managing ? CurrentPack?.Directory : OutputDirectory;
 
     private async Task CheckLeftovers(string? directory)
     {
@@ -263,10 +263,10 @@ public partial class MainWindow : Window
 
     private void Open(object sender, RoutedEventArgs e)
     {
-        string? path = ((Button)sender).Tag as string ?? OpenDirectory;
+        string? path = ((FrameworkElement)sender).Tag as string ?? OpenDirectory;
         if (!Directory.Exists(path)) return;
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
-        catch (Win32Exception error) { ShowFailure(error, "无法打开输出目录"); }
+        catch (Win32Exception error) { ShowFailure(error, "无法打开文件夹"); }
     }
 
     private void ShowDetails(object sender, RoutedEventArgs e) => _ = Ask("处理明细", "", null, notes);

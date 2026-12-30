@@ -91,6 +91,7 @@ public partial class MainWindow
         }
         ChildrenButton.Visibility = CompactPath.Visibility = Visibility.Collapsed;
         Hint.Visibility = Visible(string.IsNullOrWhiteSpace(SourceFolder.Text));
+        DirectoryList.ContextMenu.DataContext = null;
         DirectoryList.ItemsSource = null;
         ClearPreview("选择文件夹后预览转换效果");
         State("");
@@ -234,6 +235,51 @@ public partial class MainWindow
         e.Handled = true;
     }
 
+    private void FolderMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        // 右键不一定改变 TreeView 的当前选中行，菜单始终操作实际触发它的目录。
+        if (selection == null || e.OriginalSource is not FrameworkElement { DataContext: UiFolder node })
+        {
+            e.Handled = true;
+            return;
+        }
+        DirectoryList.ContextMenu.DataContext = node;
+        OnlyFolder.IsEnabled = node.Enabled;
+        SplitChildren.IsEnabled = node.CanSplit && mode is JobMode.Separate or JobMode.New;
+        DeselectFolder.IsEnabled = node.Checked != false;
+        OpenSourceFolder.Tag = Path.GetFullPath(FolderPath(selection, JobFolders.DirectoryOf(node.Key)));
+    }
+
+    private void ChooseOnlyFolder(object sender, RoutedEventArgs e)
+    {
+        var node = (UiFolder)((MenuItem)sender).DataContext;
+        foreach (var root in roots) root.Choose(false);
+        node.Choose(true);
+        ChangedFolders(node.Key);
+        if (mode == JobMode.New)
+            State("仅选择了当前目录", "分次转换时，请为每份 BIN 使用不同的文件名，或改用“按目录分别生成 BIN”。");
+    }
+
+    private void ChooseChildren(object sender, RoutedEventArgs e) => SplitFolder((UiFolder)((MenuItem)sender).DataContext);
+
+    private void SplitFolder(UiFolder node)
+    {
+        node.ChooseChildren();
+        if (mode == JobMode.New)
+        {
+            UpdateFolders();
+            SwitchMode(JobMode.Separate);
+        }
+        else ChangedFolders(node.Key);
+    }
+
+    private void UncheckFolder(object sender, RoutedEventArgs e)
+    {
+        var node = (UiFolder)((MenuItem)sender).DataContext;
+        node.Choose(false);
+        ChangedFolders();
+    }
+
     private void ExpandFolders(object sender, RoutedEventArgs e)
     {
         var parents = roots.SelectMany(node => node.DescendantsAndSelf()).Where(node => node.Children.Count > 0).ToArray();
@@ -265,7 +311,7 @@ public partial class MainWindow
         SelectAll.IsChecked = UiFolder.Aggregate(roots);
         ChoiceToolbar.Visibility = Visible(roots.Count > 0);
         SelectAll.IsEnabled = selection?.Files.Count > 0;
-        CountValue.Text = selection == null ? "" : $"已选 {chosen.Sum(node => node.Count):N0} 张";
+        CountValue.Text = selection == null ? "" : $"已选 {chosen.Length:N0} 个目录  ·  {chosen.Sum(node => node.Count):N0} 张";
         SizeValue.Text = selection == null ? "" : Size(chosenBytes);
         ExpandButton.Visibility = Visible(roots.Any(node => node.Children.Count > 0));
         RefreshExpansion();

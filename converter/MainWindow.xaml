@@ -230,7 +230,17 @@
                         <TreeView x:Name="DirectoryList" AutomationProperties.AutomationId="DirectoryList" BorderThickness="0"
                                   Background="Transparent" Padding="0" MaxHeight="190" MinHeight="62" ItemContainerStyle="{StaticResource TreeItem}"
                                   ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                  PreviewKeyDown="TreeKey" TreeViewItem.Expanded="ExpansionChanged" TreeViewItem.Collapsed="ExpansionChanged">
+                                  PreviewKeyDown="TreeKey" TreeViewItem.Expanded="ExpansionChanged" TreeViewItem.Collapsed="ExpansionChanged"
+                                  ContextMenuOpening="FolderMenuOpening">
+                            <TreeView.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem x:Name="OnlyFolder" Header="仅选择此目录" Click="ChooseOnlyFolder"/>
+                                    <MenuItem x:Name="SplitChildren" Header="分别选择下一级目录" Click="ChooseChildren"/>
+                                    <MenuItem x:Name="DeselectFolder" Header="取消选择此目录" Click="UncheckFolder"/>
+                                    <Separator/>
+                                    <MenuItem x:Name="OpenSourceFolder" Header="打开所在文件夹" Click="Open"/>
+                                </ContextMenu>
+                            </TreeView.ContextMenu>
                             <TreeView.ItemTemplate>
                                 <HierarchicalDataTemplate ItemsSource="{Binding Children}" ItemContainerStyle="{StaticResource TreeItem}">
                                     <Grid ToolTip="{Binding Hint}" Margin="0,0,12,0">

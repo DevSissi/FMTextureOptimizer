@@ -16,6 +16,7 @@ internal sealed class UiFolder(string key, string label, int count, long bytes) 
     public string Size => MainWindow.Size(bytes);
     public string Hint => $"{Describe(Key)}  ·  {Quantity}  ·  {Size}";
     public List<UiFolder> Children { get; } = [];
+    internal bool CanSplit => Children.Count(child => child.Enabled) > 1;
     public bool? Checked { get; private set; } = false;
     public bool Expanded
     {
@@ -74,6 +75,14 @@ internal sealed class UiFolder(string key, string label, int count, long bytes) 
             folder.singleOutput = false;
             folder.UpdateChecked(Aggregate(folder.Children));
         }
+    }
+
+    internal void ChooseChildren()
+    {
+        // 直属散图和下级目录在树中同级。解除本层的合包标记后，每个子项各生成一包。
+        Choose(true);
+        singleOutput = false;
+        Expanded = true;
     }
 
     private void CheckSubtree(bool value)
