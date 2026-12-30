@@ -55,6 +55,8 @@ internal static class TextureDirectoryIndex
         }
         catalog = TextureApi.Discover(Path.GetDirectoryName(path));
         if (catalog == null) return false;
-        return catalog.TryLoadOwned(TextureQuery.ByPath(Path.GetRelativePath(catalog.Root, path)), out texture, out info);
+        var relative = TextureQuery.ByPath(Path.GetRelativePath(catalog.Root, path));
+        return catalog.TryLoadOwned(relative, out texture, out info) ||
+            FmuTrophyLinks.TryLoad(catalog, relative, path, out texture, out info);
     }
 }
