@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 
 namespace FMTextureOptimizer.Converter;
@@ -7,16 +6,17 @@ namespace FMTextureOptimizer.Converter;
 /// 一批输出共享确认和提交边界。合并计划借用打开的输入包，取消或不发布时直接释放此对象。
 /// 所有成品通过回读校验后才修改目标文件。
 /// </summary>
-internal sealed class JobBatch : IDisposable
+internal sealed class JobBatch(JobStatus status) : IDisposable
 {
     private sealed record Pending(JobOutput Output, string Staging, MergePlan? Merge, JobResult Result)
     {
-        internal string Backup => Staging + ".old";
+        internal string Backup { get; } = Staging + ".old";
+        internal JobStamp? Committed { get; set; }
     }
 
     private readonly List<Pending> pending = [];
     private readonly List<IBinSource> sources = [];
-    private readonly List<string> temporary = [];
+    private readonly Dictionary<string, JobStamp?> temporary = [];
     private string? createdDirectory;
     private bool finished;
 
@@ -25,13 +25,17 @@ internal sealed class JobBatch : IDisposable
 
     internal void Prepare(JobPlan plan, CancellationToken token, IProgress<JobProgress>? progress)
     {
+        progress = status.Track(progress);
         var results = new List<JobResult>();
         foreach (var output in plan.Outputs)
         {
             token.ThrowIfCancellationRequested();
             output.CheckDestination();
             if (output.Replaces && !output.Packs.Contains(output.Destination, StringComparer.OrdinalIgnoreCase))
+            {
+                progress.Report(new(Phase.CheckingOriginals, 0, 0, output.Destination));
                 CheckOriginals(output, token, progress);
+            }
             results.Add(PrepareOutput(plan, output, token, progress));
         }
         Results = results.ToArray();
@@ -55,7 +59,7 @@ internal sealed class JobBatch : IDisposable
 
     private static string TemporaryFile(string directory) => Path.Combine(directory, $".fmto-{Guid.NewGuid():N}.tmp");
 
-    private void BeginWrite(string path)
+    private BinWriter BeginWrite(string path)
     {
         string directory = Path.GetDirectoryName(path)!;
         if (!Directory.Exists(directory))
@@ -63,7 +67,10 @@ internal sealed class JobBatch : IDisposable
             Directory.CreateDirectory(directory);
             createdDirectory = directory;
         }
-        temporary.Add(path);
+        // 只有 CreateNew 成功后才归本批次所有，创建冲突时不能清掉别人的文件。
+        var writer = new BinWriter(path);
+        temporary.Add(path, null);
+        return writer;
     }
 
     private IBinSource Open(string path, CancellationToken token)
@@ -75,14 +82,14 @@ internal sealed class JobBatch : IDisposable
     }
 
     private JobResult PrepareOutput(JobPlan plan, JobOutput output, CancellationToken token,
-        IProgress<JobProgress>? progress)
+        IProgress<JobProgress> progress)
     {
         string directory = Path.GetDirectoryName(output.Destination)!;
         var inputs = new List<IBinSource>();
         long sourceBytes = output.SourceBytes;
         foreach (string pack in output.Packs)
         {
-            progress?.Report(new(Phase.PriorPack, inputs.Count, output.Packs.Length, pack));
+            progress.Report(new(Phase.PriorPack, inputs.Count, output.Packs.Length, pack));
             var input = Open(pack, token);
             sourceBytes += PackJobs.InputBytes(input);
             if (plan.Mode == JobMode.Migrate && (output.Folders.Length > 0 || plan.Exclude.Length > 0))
@@ -94,18 +101,22 @@ internal sealed class JobBatch : IDisposable
         var encoded = new EncodeResult(0, [], []);
         if (output.Source is { } selection)
         {
-            BeginWrite(staging);
-            encoded = Archive.Encode(selection, () => new BinWriter(staging), token, progress);
+            encoded = Archive.Encode(selection, () => BeginWrite(staging), token, progress, plan.LowMemory);
             if (encoded.Converted == 0)
                 return new(output.Destination, 0, 0, sourceBytes, 0, encoded.Skipped, encoded.Normalized, null);
-            if (inputs.Count != 0 || compact) inputs.Add(Open(staging, token));
+            temporary[staging] = JobStamp.Read(staging);
+            if (inputs.Count != 0 || compact)
+            {
+                progress.Report(new(Phase.Merging, 0, 0, output.Destination));
+                inputs.Add(Open(staging, token));
+            }
         }
 
         MergePlan? merge = null;
         MergeStats? stats = null;
         if (inputs.Count > 0)
         {
-            progress?.Report(new(Phase.Merging, 0, 0, output.Destination));
+            if (output.Source == null) progress.Report(new(Phase.Merging, 0, 0, output.Destination));
             merge = MergeEngine.Plan(inputs, compact, token);
             // 只有任务层知道单个输入是刚编码的新图，还是需要原样迁移的旧包。
             stats = plan.Mode switch
@@ -118,7 +129,11 @@ internal sealed class JobBatch : IDisposable
             if (output.Source != null && inputs.Count == 1 && inputs[0].Images.Count == merge.Images.Count &&
                 inputs[0].Frames.Count == merge.Stats.Frames && inputs[0].Mappings.Count == merge.Mappings.Count &&
                 inputs[0].Configs.Count == merge.Configs.Count)
+            {
                 merge = null;
+                inputs[0].Dispose();
+                sources.RemoveAt(sources.Count - 1);
+            }
             else if (output.Source != null) staging = TemporaryFile(directory);
         }
 
@@ -136,21 +151,19 @@ internal sealed class JobBatch : IDisposable
         if (finished) throw new InvalidOperationException("This batch is already closed.");
         finished = true;
         if (pending.Count == 0) throw new InvalidOperationException("No textures were converted.");
+        progress = status.Track(progress);
         foreach (var item in pending)
         {
             token.ThrowIfCancellationRequested();
             item.Output.CheckDestination();
             if (item.Merge != null)
             {
-                BeginWrite(item.Staging);
-                var clock = Stopwatch.StartNew();
-                item.Merge.Write(item.Staging, token, (current, total) =>
-                {
-                    if (current != total && clock.ElapsedMilliseconds < 120) return;
-                    progress?.Report(new(Phase.Merging, current, total, item.Output.Destination));
-                    clock.Restart();
-                });
+                progress.Report(new(Phase.Merging, 0, 0, item.Output.Destination));
+                using var writer = BeginWrite(item.Staging);
+                item.Merge.Write(writer, token, progress, item.Output.Destination);
+                temporary[item.Staging] = JobStamp.Read(item.Staging);
             }
+            progress.Report(new(Phase.Verifying, 0, 0, item.Output.Destination));
             var verified = PackManagement.VerifyStaged(item.Staging, token, progress, item.Output.Destination);
             if (verified.Bytes != item.Result.OutputBytes ||
                 verified.Count != (item.Result.Stats?.Images ?? item.Result.Converted))
@@ -158,9 +171,16 @@ internal sealed class JobBatch : IDisposable
         }
         CloseSources();
         Commit(token, progress);
+        Dispose();
     }
 
-    private void Commit(CancellationToken token, IProgress<JobProgress>? progress)
+    private static void RequireUnchanged(string path, JobStamp? expected)
+    {
+        if (expected == null || JobStamp.Read(path) != expected)
+            throw new IOException($"File changed during conversion: {path}");
+    }
+
+    private void Commit(CancellationToken token, IProgress<JobProgress> progress)
     {
         int committed = 0;
         try
@@ -168,43 +188,86 @@ internal sealed class JobBatch : IDisposable
             foreach (var item in pending)
             {
                 string destination = item.Output.Destination;
-                progress?.Report(new(Phase.Publishing, committed, pending.Count, destination));
+                progress.Report(new(Phase.Publishing, committed, pending.Count, destination));
                 token.ThrowIfCancellationRequested();
                 item.Output.CheckDestination();
-                if (item.Output.Replaces) File.Replace(item.Staging, destination, item.Backup);
+                RequireUnchanged(item.Staging, temporary[item.Staging]);
+                if (item.Output.Replaces)
+                {
+                    if (Path.Exists(item.Backup)) throw new IOException($"Backup already exists: {item.Backup}");
+                    try { File.Replace(item.Staging, destination, item.Backup); }
+                    catch
+                    {
+                        // Windows 替换失败时旧文件可能已被移到备份名，不能断言目标仍在原处。
+                        if (File.Exists(item.Backup))
+                        {
+                            status.UncertainOutputs.Add(destination);
+                            status.RetainedFiles.Add(item.Backup);
+                        }
+                        throw;
+                    }
+                }
                 else File.Move(item.Staging, destination);
                 committed++;
+                temporary.Remove(item.Staging);
+                item.Committed = JobStamp.Read(destination);
             }
         }
         catch (Exception error)
         {
             var failures = new List<Exception>();
+            bool changed = committed > 0;
             while (committed > 0)
             {
                 var item = pending[--committed];
                 try
                 {
-                    if (item.Output.Replaces) File.Replace(item.Backup, item.Output.Destination, null);
-                    else File.Move(item.Output.Destination, item.Staging);
+                    RequireUnchanged(item.Output.Destination, item.Committed);
+                    if (item.Output.Replaces)
+                    {
+                        RequireUnchanged(item.Backup, item.Output.Previous);
+                        File.Replace(item.Backup, item.Output.Destination, null);
+                    }
+                    else
+                    {
+                        File.Move(item.Output.Destination, item.Staging);
+                        temporary.Add(item.Staging, item.Committed);
+                    }
                 }
                 catch (Exception rollback) when (rollback is IOException or UnauthorizedAccessException)
                 {
                     // 不清理未能复位的备份，继续回滚同批的其他文件。
-                    string path = item.Output.Replaces ? item.Backup : item.Output.Destination;
-                    failures.Add(new IOException($"Rollback failed. Retained file: {path}", rollback));
+                    status.UncertainOutputs.Add(item.Output.Destination);
+                    if (item.Output.Replaces && File.Exists(item.Backup))
+                        status.RetainedFiles.Add(item.Backup);
+                    failures.Add(new IOException($"Rollback failed: {item.Output.Destination}", rollback));
                 }
             }
             if (failures.Count > 0) throw new AggregateException("Could not roll back all outputs.", [error, .. failures]);
+            status.RolledBack = changed && status.UncertainOutputs.Count == 0;
             throw;
         }
+        status.Published = true;
         foreach (var item in pending)
         {
             if (!item.Output.Replaces) continue;
-            try { File.Delete(item.Backup); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            {
-                RetainedPacks.Add(item.Backup);
-            }
+            if (!RemoveTemporary(item.Backup, item.Output.Previous)) RetainedPacks.Add(item.Backup);
+        }
+    }
+
+    private bool RemoveTemporary(string path, JobStamp? stamp)
+    {
+        try
+        {
+            if (stamp != null) RequireUnchanged(path, stamp);
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            // 清理失败单独报告，避免掩盖取消、转换失败或已完成的发布。
+            status.RetainedFiles.Add(path);
+            return false;
         }
     }
 
@@ -218,11 +281,19 @@ internal sealed class JobBatch : IDisposable
     {
         finished = true;
         CloseSources();
-        foreach (string path in temporary) File.Delete(path);
+        pending.Clear();
+        foreach (var (path, stamp) in temporary) RemoveTemporary(path, stamp);
         temporary.Clear();
-        if (createdDirectory != null && Directory.Exists(createdDirectory) &&
-            !Directory.EnumerateFileSystemEntries(createdDirectory).Any())
-            Directory.Delete(createdDirectory);
+        if (createdDirectory == null) return;
+        try
+        {
+            if (Directory.Exists(createdDirectory) && !Directory.EnumerateFileSystemEntries(createdDirectory).Any())
+                Directory.Delete(createdDirectory);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            status.RetainedFiles.Add(createdDirectory);
+        }
         createdDirectory = null;
     }
 }

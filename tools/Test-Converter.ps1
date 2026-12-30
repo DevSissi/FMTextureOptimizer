@@ -142,6 +142,50 @@ try {
     Assert-Unchanged $main $before
     $null = Invoke-ConverterTest @('--delete-originals', $folder) 1
 
+    # 按顺序核对重复行和同图多用途。破损配置中已读到的记录也不能进入成品。
+    $orderedRoot = Join-Path $temp.FullName '映射顺序'
+    $orderedPack = "$exports\映射顺序.bin"
+    foreach ($path in 'A/a.png', 'A/z.png', 'A/Bad/z.png', 'B/a.png') {
+        Write-Sample "$orderedRoot\$path" $source
+    }
+    Write-Sample "$orderedRoot\A\a.jpg" $oldLogo
+    $prefix = '<record><list id="maps">'
+    $suffix = '</list></record>'
+    [IO.File]::WriteAllText("$orderedRoot\A\Bad\config.xml", $prefix + '<record from="z" to="broken"/>')
+    [IO.File]::WriteAllText("$orderedRoot\A\config.xml", $prefix +
+        '<record from="z" to="graphics/pictures/club/7/logo"/>' +
+        '<record from="a" to="graphics/pictures/person/r-7/portrait"/>' +
+        '<record from="a.jpg" to="graphics/pictures/person/7/icon"/>' +
+        '<record from="missing" to="absent"/>' +
+        '<record from="z" to="graphics/pictures/club/7/logo"/>' +
+        '<record from="a" to="graphics/pictures/person/r-7/icon"/>' + $suffix)
+    [IO.File]::WriteAllText("$orderedRoot\B\config.xml", $prefix +
+        '<record from="a" to="graphics/pictures/comp/7/logo"/>' + $suffix)
+    [IO.File]::WriteAllText("$orderedRoot\config.xml", $prefix +
+        '<record from="B/a" to="自定义&amp;目标"/>' + $suffix)
+    $null = Invoke-ConverterTest @('--convert', $orderedRoot, '--low-memory', '--output', $orderedPack)
+    $ordered = Invoke-ConverterTest @('--inspect', $orderedPack, '--list')
+    $configs = foreach ($config in $ordered.Configurations) { "$($config.Path)=$($config.Complete)" }
+    if (($configs -join ',') -cne 'A/Bad/config.xml=False,A/config.xml=True,B/config.xml=True,config.xml=False') {
+        throw "Wrong configuration order or completeness: $configs"
+    }
+    $references = foreach ($map in $ordered.Resources) {
+        "$($map.Config):$($ordered.Images[$map.Image].Path)=$($map.Target)"
+    }
+    $expected = @(
+        '1:A/a.jpg=graphics/pictures/person/7/icon'
+        '1:A/a.png=graphics/pictures/person/r-7/portrait'
+        '1:A/a.png=graphics/pictures/person/r-7/icon'
+        '1:A/z.png=graphics/pictures/club/7/logo'
+        '1:A/z.png=graphics/pictures/club/7/logo'
+        '2:B/a.png=graphics/pictures/comp/7/logo'
+        '3:B/a.png=自定义&目标'
+    )
+    if (($references -join ',') -cne ($expected -join ',') -or
+        $ordered.Resources[1].Resource.GameKey -cne 'newgen_7') {
+        throw "Wrong ordered mappings: $references"
+    }
+
     # 恢复需要每份启用包的原件。任意一份缺失都不能先移除其他包。
     $disabled = "$pack\备份.bin.disabled"
     [IO.File]::Copy($main, $disabled)

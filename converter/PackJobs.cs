@@ -8,9 +8,12 @@ internal enum JobMode { Separate, New, Append, Merge, Migrate }
 // Packs 按优先级从低到高排列，追加时只有一个旧包，新图片排在它后面。
 internal sealed record JobRequest(JobMode Mode, string OutputDirectory, string? Name = null,
     Selection? Source = null, string[]? Folders = null, string[]? Packs = null, string[]? Names = null,
-    bool Compact = false, string[]? Exclude = null);
+    bool Compact = false, string[]? Exclude = null, bool LowMemory = false);
 
-internal sealed record JobPlan(JobMode Mode, JobOutput[] Outputs, bool Compact, string[] Exclude);
+internal sealed record JobPlan(JobMode Mode, JobOutput[] Outputs, bool Compact, string[] Exclude, bool LowMemory = false)
+{
+    internal JobStatus Status { get; } = new();
+}
 
 internal sealed record JobOutput(string Destination, string[] Folders, string[] Packs, Selection? Source,
     long EstimatedBytes, JobStamp? Previous)
@@ -177,13 +180,14 @@ internal static class PackJobs
             };
             Add(name, folders, source == null ? null : Filter(source, folders));
         }
-        return new(mode, outputs.ToArray(), request.Compact, JobFolders.Normalize(request.Exclude ?? []));
+        return new(mode, outputs.ToArray(), request.Compact, JobFolders.Normalize(request.Exclude ?? []),
+            request.LowMemory);
     }
 
     /// <summary>编码新图并计算合并明细。在后台线程调用，返回的批次需在发布或取消后释放。</summary>
     internal static JobBatch Prepare(JobPlan plan, CancellationToken token, IProgress<JobProgress>? progress = null)
     {
-        var batch = new JobBatch();
+        var batch = new JobBatch(plan.Status);
         try
         {
             batch.Prepare(plan, token, progress);

@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace FMTextureOptimizer.Converter;
 
 internal sealed class MergePlan
@@ -20,14 +22,14 @@ internal sealed class MergePlan
     }
 
     /// <summary>写入全新的临时文件，进度按独立帧报告。调用方负责最终校验、发布与失败清理。</summary>
-    internal void Write(string newFile, CancellationToken token, Action<int, int>? progress = null)
+    internal void Write(BinWriter writer, CancellationToken token, IProgress<JobProgress> progress, string destination)
     {
         token.ThrowIfCancellationRequested();
+        var clock = Stopwatch.StartNew();
         var portraits = Mappings.Where(m => ResourceKeys.IsPortrait(m.Resource))
             .Select(m => m.Image)
             .Where(i => images[i].Portrait == PortraitKind.Unknown && frames[images[i].Frame].Info.Checksum == 0)
             .Distinct().ToLookup(i => images[i].Frame);
-        using var writer = new BinWriter(newFile);
         byte[] buffer = [], decoded = [];
         for (int i = 0; i < frames.Count; i++)
         {
@@ -47,9 +49,14 @@ internal sealed class MergePlan
                 }
             }
             writer.AddFrame(info.Width, info.Height, compressed);
-            progress?.Invoke(i + 1, frames.Count);
+            if (i + 1 == frames.Count || clock.ElapsedMilliseconds >= 120)
+            {
+                progress.Report(new(Phase.Merging, i + 1, frames.Count, destination));
+                clock.Restart();
+            }
         }
         token.ThrowIfCancellationRequested();
-        writer.Complete(images, Configs, Mappings);
+        progress.Report(new(Phase.Indexing, images.Count, 0, destination));
+        writer.Complete(images, Configs, Mappings, token);
     }
 }

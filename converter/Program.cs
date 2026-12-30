@@ -10,7 +10,7 @@ internal static class Program
 {
     private const string Usage = """
         FMTextureOptimizer.Converter.exe
-          --convert ROOT [--only FOLDER]... [--separate | --append BIN] [--accept-partial]
+          --convert ROOT [--only FOLDER]... [--separate | --append BIN] [--accept-partial] [--low-memory]
           --migrate LEGACY_DIRECTORY [--only FOLDER]... [--exclude FOLDER]...
           --split BIN [--only FOLDER]... [--exclude FOLDER]...
           --merge LOW.bin HIGH.bin [HIGHEST.bin ...]
@@ -19,6 +19,7 @@ internal static class Program
           --preview  Calculate results without publishing.
           --replace  Allow replacement of an existing BIN, including an append target.
           --compact  Also remove superseded resources inside each input pack.
+          --low-memory  Reduce parallel encoding and XML memory use during conversion.
         Folders are relative to ROOT. Use . or FOLDER/. for direct images only.
         """;
 
@@ -66,6 +67,15 @@ internal static class Program
         catch (Exception ex)
         {
             Console.Error.WriteLine(ex.Message);
+            var cause = JobStatus.Cause(ex);
+            if (cause is OutOfMemoryException and not ImageMemoryException)
+            {
+                Console.Error.WriteLine("Not enough memory. Close other applications and try again.");
+                if (args[0] == "--convert")
+                    Console.Error.WriteLine("Try --low-memory or convert fewer folders at a time.");
+            }
+            else if (JobStatus.IsDiskFull(cause)) Console.Error.WriteLine("Not enough disk space.");
+            else if (cause is UnauthorizedAccessException) Console.Error.WriteLine("Check file and folder permissions.");
             return 1;
         }
     }
@@ -127,7 +137,7 @@ internal static class Program
         var names = new List<string>();
         var packs = new List<string>();
         if (mode != JobMode.New) packs.Add(args[1]);
-        bool preview = false, replace = false, compact = false, partial = false;
+        bool preview = false, replace = false, compact = false, partial = false, lowMemory = false;
         string? directory = null, output = null;
         for (int i = 2; i < args.Length; i++)
         {
@@ -153,6 +163,7 @@ internal static class Program
                 case "--replace": replace = true; break;
                 case "--compact": compact = true; break;
                 case "--accept-partial" when args[0] == "--convert": partial = true; break;
+                case "--low-memory" when args[0] == "--convert": lowMemory = true; break;
                 default:
                     if (mode == JobMode.Merge && !arg.StartsWith("--", StringComparison.Ordinal)) packs.Add(arg);
                     else throw new ArgumentException($"Invalid option: {arg}");
@@ -177,17 +188,48 @@ internal static class Program
             mode == JobMode.Separate ? null : names.FirstOrDefault();
         var request = new JobRequest(mode, directory, name, source, folders.Count > 0 ? [.. folders] : null,
             [.. packs], mode == JobMode.Separate && names.Count > 0 ? [.. names] : null, compact,
-            exclude.Count > 0 ? [.. exclude] : null);
+            exclude.Count > 0 ? [.. exclude] : null, lowMemory);
         var plan = PackJobs.Plan(request);
+        var leftovers = JobStatus.FindLeftovers(Path.GetFullPath(directory));
+        if (leftovers.Length > 0)
+        {
+            Console.Error.WriteLine("Possible temporary files or backups. Keep them until other jobs and saved packs are checked.");
+            foreach (string path in leftovers) Console.Error.WriteLine(path);
+        }
         bool replacing = plan.Outputs.Any(item => item.Replaces);
         if (!preview && replacing && !replace)
             throw new IOException("Output already exists. Preview the plan and pass --replace to confirm.");
 
+        var status = plan.Status;
+        try { return Execute(plan, directory, preview, !replacing || partial, token); }
+        catch
+        {
+            if (status.Progress is { } step)
+                Console.Error.WriteLine($"{step.Phase}, processed {step.Current}: {step.Path}");
+            if (status.UncertainOutputs.Count != 0)
+            {
+                Console.Error.WriteLine("Could not confirm all replacements. Check these outputs and their backups:");
+                foreach (string path in status.UncertainOutputs) Console.Error.WriteLine(path);
+            }
+            else Console.Error.WriteLine(status.Published ? "Packs were saved before the error." :
+                status.RolledBack ? "Publication rolled back. Previous packs restored." :
+                "Not published. No existing packs were replaced.");
+            throw;
+        }
+        finally
+        {
+            foreach (string path in status.RetainedFiles)
+                Console.Error.WriteLine($"Check retained temporary file or backup: {path}");
+        }
+    }
+
+    private static int Execute(JobPlan plan, string directory, bool preview, bool allowSkipped, CancellationToken token)
+    {
         using var batch = PackJobs.Prepare(plan, token);
         var results = batch.Results;
         var skipped = results.SelectMany(item => item.Skipped).ToList();
         bool publish = !preview && results.Any(item => item.OutputBytes > 0) &&
-            (!replacing || skipped.Count == 0 || partial);
+            (allowSkipped || skipped.Count == 0);
         if (publish) batch.Publish(token);
         long bytes = results.Sum(item => item.OutputBytes);
         string? retained = batch.RetainedPacks.FirstOrDefault();
@@ -198,7 +240,7 @@ internal static class Program
             Converted = results.Sum(item => item.Converted), Preserved = results.Sum(item => item.Preserved),
             SourceBytes = results.Sum(item => item.SourceBytes), OutputBytes = bytes,
             Skipped = skipped, Normalized = results.SelectMany(item => item.Normalized),
-            Published = publish, RetainedPack = retained, CacheBytes = bytes, RetainedCache = retained,
+            plan.Status.Published, RetainedPack = retained, CacheBytes = bytes, RetainedCache = retained,
             batch.RetainedPacks, Results = results,
             Outputs = plan.Outputs.Select(item => new { item.Destination, item.Folders, item.Packs, item.Replaces }),
             plan.Exclude
