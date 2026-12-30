@@ -38,22 +38,56 @@ internal static class TextureMappings
         return null;
     }
 
-    /// <summary>按 FM 扫描顺序追加旧表未收录的配置。跨目录选择时，roots 将逻辑目录映射到实际目录。</summary>
+    /// <summary>按 FM 扫描顺序追加旧表未收录的配置。旧包的图片索引未必按路径排序。</summary>
     internal static void ReadXml(string root, IReadOnlyList<BinImage> images, List<BinConfig> configs,
         List<BinMapping> mappings, CancellationToken token, IReadOnlyDictionary<string, string> roots = null)
     {
-        var sources = new Dictionary<string, int>(images.Count, Names);
-        var stems = new Dictionary<string, int>(images.Count, Names);
+        var rows = Collect(root, images, configs, token, roots);
+        mappings.EnsureCapacity(checked(mappings.Count + rows.Count));
+        foreach (var row in rows)
+        {
+            token.ThrowIfCancellationRequested();
+            mappings.Add(row);
+        }
+    }
+
+    /// <summary>按扫描时的路径顺序接收图片，更新头像分类，返回可直接顺序写入索引的映射。</summary>
+    internal static IReadOnlyCollection<BinMapping> ReadForConversion(string root, List<BinImage> images,
+        List<BinConfig> configs, CancellationToken token, IReadOnlyDictionary<string, string> roots, bool lowMemory)
+    {
+        // 低内存模式直接查找已排序的图片列表，省去完整路径字典。
+        var comparer = Comparer<BinImage>.Create((a, b) => Names.Compare(a.Path, b.Path));
+        int Search(string path) => images.BinarySearch(new(path, 0, 0, 0), comparer);
+        var rows = Collect(root, images, configs, token, roots, lowMemory ? Search : null);
+        rows.ApplyPortraits(images, token);
+        return rows;
+    }
+
+    // 跨目录选择时，roots 将逻辑目录映射到实际目录。
+    private static XmlMappingTable Collect(string root, IReadOnlyList<BinImage> images, List<BinConfig> configs,
+        CancellationToken token, IReadOnlyDictionary<string, string> roots, Func<string, int> exact = null)
+    {
+        var rows = new XmlMappingTable(configs.Count);
+        var sources = exact == null ? new Dictionary<string, int>(images.Count, Names) : null;
+        var alternatives = new Dictionary<string, int>(Names);
+        exact ??= path => sources.TryGetValue(path, out int index) ? index : -1;
+        Func<string, int> find = path =>
+        {
+            // 扩展名也可能是文件名的一部分。精确匹配优先，省略扩展名时先查 PNG，再查其他格式。
+            int index = exact(path);
+            if (index < 0) index = exact(path + ".png");
+            if (index >= 0) return index;
+            return alternatives.TryGetValue(path, out index) ? index : -1;
+        };
+
         var folders = new HashSet<string>(Names);
         for (int i = 0; i < images.Count; i++)
         {
             token.ThrowIfCancellationRequested();
             string name = images[i].Path;
-            sources.Add(name, i);
-            string stem = Path.ChangeExtension(name, null);
-            // 旧包常在同一目录留下一张同名 PNG 和备用格式，保留原有 PNG 优先级。
-            if (!stems.TryAdd(stem, i) && name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
-                stems[stem] = i;
+            sources?.Add(name, i);
+            if (!name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+                alternatives.TryAdd(Path.ChangeExtension(name, null), i);
             string folder = name[..(name.LastIndexOf('/') + 1)];
             while (folder.Length > 0 && folders.Add(folder))
             {
@@ -76,7 +110,6 @@ internal static class TextureMappings
             var stamp = Stamp.Read(file);
             if (stamp.Length == 0) continue;
             string directory = Path.GetFileName(Path.TrimEndingDirectorySeparator(physical));
-            var rows = new List<BinMapping>();
             bool complete = !HasExtraLists(physical), maps = false;
             bool? hasUnpacked = null;
             try
@@ -105,30 +138,31 @@ internal static class TextureMappings
                         complete = false;
                         continue;
                     }
-                    int image = Resolve(folder, directory, from, sources, stems);
+                    int image = Resolve(folder, directory, from, find);
                     if (image < 0)
                     {
                         // 未安装的替代款不影响已安装图片。仍有未转换图片时，保留 FM 补查原件的机会。
                         if (from.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
                             (hasUnpacked ??= Directory.EnumerateFiles(physical)
-                                .Any(p => IsImage(p) && !sources.ContainsKey(folder + Path.GetFileName(p)))))
+                                .Any(p => IsImage(p) && exact(folder + Path.GetFileName(p)) < 0)))
                             complete = false;
                         continue;
                     }
                     if (images[image].Path.LastIndexOf('/') + 1 != folder.Length) complete = false;
-                    rows.Add(new BinMapping(image, configs.Count, to, ResourceKeys.Parse(to)));
+                    rows.Add(image, to);
                 }
             }
             catch (XmlException)
             {
                 // 语法损坏时不提交半组映射，交给游戏的原有扫描处理。
-                rows.Clear();
+                rows.DiscardConfig();
                 complete = false;
             }
             if (Stamp.Read(file) != stamp) throw new IOException($"Configuration changed during conversion: {file}");
             configs.Add(new BinConfig(folder + "config.xml", stamp.Length, stamp.Ticks, complete));
-            mappings.AddRange(rows.OrderBy(m => images[m.Image].Path, Names));
+            rows.FinishConfig(images, token);
         }
+        return rows;
     }
 
     private static int CompareFolders(string a, string b)
@@ -143,8 +177,7 @@ internal static class TextureMappings
         return right.Length.CompareTo(left.Length);
     }
 
-    private static int Resolve(string folder, string directory, string from,
-        Dictionary<string, int> sources, Dictionary<string, int> stems)
+    private static int Resolve(string folder, string directory, string from, Func<string, int> find)
     {
         if (Path.IsPathRooted(from) || from.Contains(':')) return -1;
         string relative = from.Replace('\\', '/');
@@ -155,13 +188,11 @@ internal static class TextureMappings
             relative = string.Join("/", segments.Where(s => s != "."));
         }
         // 有的球衣名在扩展名前含空格。以原始相对名直接查表，避免 Windows 规范化路径时丢失空格。
-        int Find(string path) =>
-            sources.TryGetValue(path, out int index) || stems.TryGetValue(path, out index) ? index : -1;
-        int result = Find(folder + relative);
+        int result = find(folder + relative);
         if (result >= 0) return result;
         // 一些球场包把 config.xml 本身也放进了 images，from 仍保留 images/ 前缀。
         int slash = relative.IndexOf('/');
         if (slash < 0 || !Names.Equals(relative[..slash], directory)) return -1;
-        return Find(folder + relative[(slash + 1)..]);
+        return find(folder + relative[(slash + 1)..]);
     }
 }

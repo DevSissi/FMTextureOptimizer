@@ -95,7 +95,7 @@ internal sealed class JobBatch : IDisposable
         if (output.Source is { } selection)
         {
             BeginWrite(staging);
-            encoded = Archive.Encode(selection, staging, token, progress);
+            encoded = Archive.Encode(selection, () => new BinWriter(staging), token, progress);
             if (encoded.Converted == 0)
                 return new(output.Destination, 0, 0, sourceBytes, 0, encoded.Skipped, encoded.Normalized, null);
             if (inputs.Count != 0 || compact) inputs.Add(Open(staging, token));

@@ -12,7 +12,7 @@ namespace FMTextureOptimizer.Converter;
 internal readonly record struct EncodedImage(int Width, int Height, byte[] Payload, bool Corrected,
     PortraitKind Portrait = PortraitKind.Unknown);
 
-// 每个工作线程持有自己的编码器和可复用缓冲区。BC3 各级都从未压缩的上一级缩小。
+// 每个编码槽独占可复用缓冲区。BC3 各级都从未压缩的上一级缩小。
 internal sealed class PortraitEncoder
 {
     private readonly BcEncoder encoder = new(CompressionFormat.Bc3);
@@ -91,14 +91,45 @@ internal sealed class PortraitEncoder
         else _ = ReadSource(bytes, out _);
     }
 
-    private static bool IsDecodeError(Exception ex) =>
-        ex is FormatException or COMException or NotSupportedException or ArgumentException or
-              OverflowException or IOException;
+    // WIC 可能把内存分配失败或系统提交量不足包装成 COM 异常，不能按损坏的 JPEG 重试或跳过。
+    internal static bool IsMemoryError(Exception ex) =>
+        ex is OutOfMemoryException || (uint)ex.HResult is 0x8007000E or 0x80070008 or 0x800705AF ||
+        ex.InnerException is { } inner && IsMemoryError(inner);
+
+    private static bool IsDecodeError(Exception ex) => !IsMemoryError(ex) &&
+        ex is FormatException or COMException or NotSupportedException or ArgumentException or OverflowException or IOException;
 
     private static void CheckDimensions(int width, int height)
     {
         if (width <= 0 || height <= 0 || (long)RoundBlock(width) * RoundBlock(height) > Array.MaxLength / 4)
             throw new BadImageException("Image exceeds the supported pixel buffer size.");
+    }
+
+    private static bool IsWebP(byte[] bytes) => bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) &&
+        bytes.AsSpan(8, 4).SequenceEqual("WEBP"u8);
+
+    // 批次调度只看文件头。JPEG 逐段跳到帧头，忽略 APP 段内可能存在的缩略图。
+    internal static (int Width, int Height) Dimensions(byte[] bytes)
+    {
+        if (PngCompatibility.HasSignature(bytes))
+            return (BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(16)),
+                    BinaryPrimitives.ReadInt32BigEndian(bytes.AsSpan(20)));
+        if (IsWebP(bytes)) return WebPDimensions(bytes);
+        if (bytes is not [0xff, 0xd8, 0xff, ..]) return default;
+        for (int pos = 2; pos < bytes.Length && bytes[pos] == 0xff;)
+        {
+            while (pos < bytes.Length && bytes[pos] == 0xff) pos++;
+            if (pos > bytes.Length - 3) break;
+            byte marker = bytes[pos++];
+            if (marker is 0xda or 0xd9) break;
+            int length = BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(pos));
+            if (length < 2 || length > bytes.Length - pos) break;
+            if (length >= 7 && marker is >= 0xc0 and <= 0xcf and not (0xc4 or 0xc8 or 0xcc))
+                return (BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(pos + 5)),
+                        BinaryPrimitives.ReadUInt16BigEndian(bytes.AsSpan(pos + 3)));
+            pos += length;
+        }
+        return default;
     }
 
     // 图包可能给 WebP 或 JPEG 沿用 .png 文件名。以内容选择解码器，原路径仍用于游戏映射。
@@ -107,9 +138,7 @@ internal sealed class PortraitEncoder
         corrected = false;
         try
         {
-            if (bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) &&
-                bytes.AsSpan(8, 4).SequenceEqual("WEBP"u8))
-                return ReadWebP(bytes);
+            if (IsWebP(bytes)) return ReadWebP(bytes);
 
             bool png = PngCompatibility.HasSignature(bytes);
             if (png) corrected = PngCompatibility.Validate(bytes);
@@ -130,11 +159,6 @@ internal sealed class PortraitEncoder
         catch (Exception ex) when (IsDecodeError(ex))
         {
             throw new BadImageException("Windows could not decode this image.", ex);
-        }
-        catch (DllNotFoundException ex)
-        {
-            // 部分 Windows 环境未安装 WebP 所需的 VC 运行库，其余格式仍可继续转换。
-            throw new BadImageException("WebP decoder unavailable. Check the Microsoft Visual C++ x64 runtime.", ex);
         }
     }
 
@@ -179,20 +203,55 @@ internal sealed class PortraitEncoder
     private static extern int WebPGetInfo(byte[] data, nuint size, out int width, out int height);
 
     [DllImport("libwebp.dll", CallingConvention = CallingConvention.Cdecl)]
-    private static extern IntPtr WebPDecodeBGRAInto(byte[] data, nuint size, [Out] byte[] output,
-        nuint capacity, int stride);
+    private static extern IntPtr WebPINewRGB(int mode, IntPtr output, nuint capacity, int stride);
+
+    [DllImport("libwebp.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int WebPIAppend(IntPtr decoder, byte[] data, nuint size);
+
+    [DllImport("libwebp.dll", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void WebPIDelete(IntPtr decoder);
+
+    private static (int Width, int Height) WebPDimensions(byte[] bytes)
+    {
+        try
+        {
+            if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)) > bytes.Length - 8 ||
+                WebPGetInfo(bytes, (nuint)bytes.Length, out int width, out int height) == 0)
+                throw new BadImageException("Invalid WebP header.");
+            if (bytes.Length > 20 && bytes.AsSpan(12, 4).SequenceEqual("VP8X"u8) && (bytes[20] & 2) != 0)
+                throw new BadImageException("Animated WebP is not supported.");
+            return (width, height);
+        }
+        catch (DllNotFoundException ex)
+        {
+            // 部分 Windows 环境未安装 WebP 所需的 VC 运行库，其余格式仍可继续转换。
+            throw new BadImageException("WebP decoder unavailable. Check the Microsoft Visual C++ x64 runtime.", ex);
+        }
+    }
 
     private static BitmapSource ReadWebP(byte[] bytes)
     {
-        if (BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(4)) > bytes.Length - 8 ||
-            WebPGetInfo(bytes, (nuint)bytes.Length, out int width, out int height) == 0)
-            throw new BadImageException("Invalid WebP header.");
-        if (bytes.Length > 20 && bytes.AsSpan(12, 4).SequenceEqual("VP8X"u8) && (bytes[20] & 2) != 0)
-            throw new BadImageException("Animated WebP is not supported.");
+        var (width, height) = WebPDimensions(bytes);
         CheckDimensions(width, height);
         byte[] pixels = GC.AllocateUninitializedArray<byte>(width * height * 4);
-        if (WebPDecodeBGRAInto(bytes, (nuint)bytes.Length, pixels, (nuint)pixels.Length, width * 4) == IntPtr.Zero)
-            throw new BadImageException("Invalid WebP pixel data.");
+        // 简单解码接口只返回空指针。通过状态码区分原生内存不足与无效像素数据。
+        // https://github.com/webmproject/libwebp/blob/v1.6.0/src/webp/decode.h
+        const int bgra = 3, outOfMemory = 1;
+        var pinned = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+        IntPtr decoder = IntPtr.Zero;
+        try
+        {
+            decoder = WebPINewRGB(bgra, pinned.AddrOfPinnedObject(), (nuint)pixels.Length, width * 4);
+            if (decoder == IntPtr.Zero) throw new OutOfMemoryException();
+            int status = WebPIAppend(decoder, bytes, (nuint)bytes.Length);
+            if (status == outOfMemory) throw new OutOfMemoryException();
+            if (status != 0) throw new BadImageException("Invalid WebP pixel data.");
+        }
+        finally
+        {
+            if (decoder != IntPtr.Zero) WebPIDelete(decoder);
+            pinned.Free();
+        }
         return BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
     }
 

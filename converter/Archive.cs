@@ -1,11 +1,10 @@
-using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 
 namespace FMTextureOptimizer.Converter;
 
-internal enum Phase { Scanning, PriorPack, Encoding, Mapping, Merging, Verifying, Publishing, Restoring, CheckingOriginals, DeletingOriginals }
+internal enum Phase { Scanning, PriorPack, Encoding, Mapping, Indexing, Merging, Verifying, Publishing, Restoring, CheckingOriginals, DeletingOriginals }
 internal record JobProgress(Phase Phase, int Current, int Total, string Path = "", int Skipped = 0);
 internal record Input(string Path, long Size, string Group, long ModifiedUtc, bool Linked, string? OriginalPath = null)
 {
@@ -177,72 +176,113 @@ internal static class Archive
     }
 
     /// <summary>编码指定图片并生成单文件临时包。全部失败时不创建文件，调用方负责清理被取消的批次。</summary>
-    internal static EncodeResult Encode(Selection input, string newFile, CancellationToken token,
-        IProgress<JobProgress>? progress = null)
+    internal static EncodeResult Encode(Selection input, Func<BinWriter> createWriter, CancellationToken token,
+        IProgress<JobProgress>? progress = null, bool lowMemory = false)
     {
         token.ThrowIfCancellationRequested();
-        int jobs = Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
-        using var workers = new ThreadLocal<PortraitEncoder>(() => new PortraitEncoder());
-        var options = new ParallelOptions { MaxDegreeOfParallelism = jobs, CancellationToken = token };
-        var timer = Stopwatch.StartNew();
         var skipped = new List<Issue>();
         var corrected = new List<string>();
         var images = new List<BinImage>(input.Files.Count);
-        var frames = new Dictionary<byte[], (int Frame, PortraitKind Pixels, bool Corrected)>(new SourceComparer());
-        int processed = 0;
         BinWriter? writer = null;
         try
         {
-            // 并行批次只保留少量图像缓冲区，按扫描顺序写入，避免线程调度改变映射优先级。
-            foreach (var group in input.Files.Chunk(jobs * 2))
+            progress?.Report(new(Phase.Encoding, 0, input.Files.Count, input.Root));
+            // 编码器、去重表和最后一批压缩数据只参与写帧，整理映射时即可回收。
+            EncodeFrames(input, () => writer ??= createWriter(), images, skipped, corrected, lowMemory, token, progress);
+            if (writer != null)
             {
-                var encoded = new EncodedImage[group.Length];
-                var hashes = new byte[group.Length][];
-                var errors = new string?[group.Length];
-                var pending = new ConcurrentDictionary<byte[], Lazy<EncodedImage>>(jobs, group.Length, frames.Comparer);
-                Parallel.For(0, group.Length, options, i =>
+                progress?.Report(new(Phase.Mapping, input.Files.Count, 0, input.Root, skipped.Count));
+                var configs = new List<BinConfig>();
+                var mappings = TextureMappings.ReadForConversion(input.Root, images, configs, token, input.Roots, lowMemory);
+                token.ThrowIfCancellationRequested();
+                progress?.Report(new(Phase.Indexing, input.Files.Count, 0, input.Root, skipped.Count));
+                writer.Complete(images, configs, mappings, token);
+            }
+            return new(images.Count, skipped, corrected);
+        }
+        finally { writer?.Dispose(); }
+    }
+
+    private static void EncodeFrames(Selection input, Func<BinWriter> writer, List<BinImage> images,
+        List<Issue> skipped, List<string> corrected, bool lowMemory, CancellationToken token, IProgress<JobProgress>? progress)
+    {
+        int jobs = lowMemory ? 1 : Math.Clamp(Environment.ProcessorCount / 2, 1, 8);
+        var options = new ParallelOptions { MaxDegreeOfParallelism = jobs, CancellationToken = token };
+        var workers = new PortraitEncoder?[jobs];
+        var batch = new ImageWork[jobs];
+        var frames = new Dictionary<byte[], (int Frame, PortraitKind Pixels, bool Corrected)>(new SourceComparer());
+        var pending = new Dictionary<byte[], ImageWork>(jobs, frames.Comparer);
+        var timer = Stopwatch.StartNew();
+        long budget = 0, nextSample = 0;
+        int processed = 0;
+        while (processed < input.Files.Count)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Environment.TickCount64 >= nextSample)
+            {
+                budget = ImageWork.Budget();
+                nextSample = Environment.TickCount64 + 250;
+            }
+
+            // 文件大小仅用于限制预读的原件字节。拿到文件头后再按像素决定同时解码的数量。
+            int count = 0;
+            long bytes = 0;
+            while (count < jobs && processed + count < input.Files.Count)
+            {
+                long size = input.Files[processed + count].Size;
+                if (count > 0 && size > budget / 4 - bytes) break;
+                bytes += size;
+                count++;
+            }
+            void Read(int i) => batch[i] = new ImageWork(input.Files[processed + i], input.Root, processed);
+            if (count == 1) Read(0);
+            else Parallel.For(0, count, options, Read);
+            pending.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                var work = batch[i];
+                if (work.Error != null) continue;
+                if (frames.ContainsKey(work.Hash)) work.Bytes = null;
+                else if (!pending.TryAdd(work.Hash, work))
                 {
-                    var item = group[i];
-                    try
-                    {
-                        string path = item.Source(input.Root);
-                        var bytes = File.ReadAllBytes(path);
-                        if (bytes.LongLength != item.Size ||
-                            TextureMappings.Stamp.Read(path) != new TextureMappings.Stamp(item.Size, item.ModifiedUtc))
-                        {
-                            errors[i] = "Original changed after scanning.";
-                            return;
-                        }
-                        // 老 PNG 的兼容修正会修改内存副本，原件核验必须使用修正前的文件字节。
-                        var hash = hashes[i] = SHA256.HashData(bytes);
-                        if (frames.ContainsKey(hash)) return;
-                        // 同批相同原图也只压一次。跨批次仅保留帧号和像素特征，不缓存整包纹理。
-                        encoded[i] = pending.GetOrAdd(hash, key => new Lazy<EncodedImage>(
-                            () => workers.Value!.Encode(bytes, token, out _, classify: true))).Value;
-                    }
-                    catch (BadImageException ex) { errors[i] = ex.Message; }
-                    catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or UnauthorizedAccessException)
-                    {
-                        errors[i] = ex.GetType().Name;
-                    }
-                });
-                for (int i = 0; i < group.Length; i++)
+                    work.Duplicate = pending[work.Hash];
+                    work.Bytes = null;
+                }
+            }
+
+            for (int start = 0; start < count;)
+            {
+                long remaining = budget - bytes;
+                int end = start;
+                // 每组结果写完才开始下一组。即使单图超过估算预算，也允许它独占一组。
+                while (end < count)
+                {
+                    long cost = batch[end].EstimatedBytes;
+                    if (end > start && cost > remaining) break;
+                    remaining -= cost;
+                    end++;
+                }
+                void EncodeOne(int i) => batch[i].Encode(ref workers[i], budget / jobs, token, processed);
+                if (end == start + 1) EncodeOne(start);
+                else Parallel.For(start, end, options, EncodeOne);
+                for (int i = start; i < end; i++)
                 {
                     token.ThrowIfCancellationRequested();
-                    var item = group[i];
-                    if (errors[i] is string problem)
+                    var item = input.Files[processed];
+                    var work = batch[i].Duplicate ?? batch[i];
+                    if (work.Error is string problem)
                         skipped.Add(new(item.Path, problem));
                     else
                     {
-                        if (!frames.TryGetValue(hashes[i], out var stored))
+                        if (!frames.TryGetValue(work.Hash, out var stored))
                         {
-                            var image = encoded[i];
-                            writer ??= new BinWriter(newFile);
-                            int frame = writer.AddFrame(image.Width, image.Height, image.Payload);
+                            var image = work.Encoded;
+                            int frame = writer().AddFrame(image.Width, image.Height, image.Payload);
                             stored = (frame, image.Portrait, image.Corrected);
-                            frames.Add(hashes[i], stored);
+                            frames.Add(work.Hash, stored);
+                            work.Encoded = default;
                         }
-                        images.Add(new(item.Path, stored.Frame, item.Size, item.ModifiedUtc, stored.Pixels, hashes[i]));
+                        images.Add(new(item.Path, stored.Frame, item.Size, item.ModifiedUtc, stored.Pixels, work.Hash));
                         if (stored.Corrected) corrected.Add(item.Path);
                     }
                     processed++;
@@ -252,28 +292,9 @@ internal static class Archive
                         timer.Restart();
                     }
                 }
+                start = end;
             }
-            if (writer != null)
-            {
-                progress?.Report(new(Phase.Mapping, 0, 0, "", skipped.Count));
-                var configs = new List<BinConfig>();
-                var mappings = new List<BinMapping>();
-                TextureMappings.ReadXml(input.Root, images, configs, mappings, token, input.Roots);
-                var portraits = new bool[images.Count];
-                foreach (var map in mappings)
-                    if (ResourceKeys.IsPortrait(map.Resource)) portraits[map.Image] = true;
-                for (int i = 0; i < images.Count; i++)
-                {
-                    var image = images[i];
-                    var kind = portraits[i] ? PortraitClassifier.ForPath(image.Portrait, image.Path) : PortraitKind.Unknown;
-                    if (kind != image.Portrait) images[i] = image with { Portrait = kind };
-                }
-                token.ThrowIfCancellationRequested();
-                writer.Complete(images, configs, mappings);
-            }
-            return new(images.Count, skipped, corrected);
         }
-        finally { writer?.Dispose(); }
     }
 
     private sealed class SourceComparer : IEqualityComparer<byte[]>
