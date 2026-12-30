@@ -9,7 +9,8 @@ using PixelFormat = BCnEncoder.Encoder.PixelFormat;
 
 namespace FMTextureOptimizer.Converter;
 
-internal readonly record struct EncodedImage(int Width, int Height, byte[] Payload, bool Corrected);
+internal readonly record struct EncodedImage(int Width, int Height, byte[] Payload, bool Corrected,
+    PortraitKind Portrait = PortraitKind.Unknown);
 
 // 每个工作线程持有自己的编码器和可复用缓冲区。BC3 各级都从未压缩的上一级缩小。
 internal sealed class PortraitEncoder
@@ -24,23 +25,7 @@ internal sealed class PortraitEncoder
         encoder.Options.IsParallel = false;
     }
 
-    internal static int ChainLength(int width, int height)
-    {
-        int length = 0;
-        if (width < 1 || height < 1 || (width | height) % 4 != 0 || (long)width * height > int.MaxValue / 4)
-            throw new InvalidDataException("Invalid texture dimensions.");
-        while (true)
-        {
-            length = checked(length + 16 * ((width + 3) / 4) * ((height + 3) / 4));
-            if (width == 1 && height == 1) return length;
-            width = Math.Max(1, width / 2);
-            height = Math.Max(1, height / 2);
-        }
-    }
-
-    internal EncodedImage Encode(byte[] bytes, CancellationToken cancel) => Encode(bytes, cancel, out _);
-
-    internal EncodedImage Encode(byte[] bytes, CancellationToken cancel, out BitmapSource original)
+    internal EncodedImage Encode(byte[] bytes, CancellationToken cancel, out BitmapSource original, bool classify = false)
     {
         original = ReadSource(bytes, out bool corrected);
         int width = RoundBlock(original.PixelWidth), height = RoundBlock(original.PixelHeight);
@@ -53,9 +38,8 @@ internal sealed class PortraitEncoder
         {
             throw new BadImageException("Windows could not read the image pixels.", ex);
         }
-        int total = ChainLength(width, height);
+        int total = checked((int)BinFrame.ChainBytes(width, height));
         Ensure(ref chain, total);
-        Ensure(ref check, total);
         Ensure(ref flipped, checked(width * height * 4));
         Ensure(ref next, checked(Math.Max(1, width / 2) * Math.Max(1, height / 2) * 4));
 
@@ -87,10 +71,11 @@ internal sealed class PortraitEncoder
         }
         if (offset != total) throw new InvalidDataException("Unexpected mip chain length.");
         var payload = Zstd.Compress(chain, total);
-        Zstd.Decompress(payload, payload.Length, check, total);
+        BinFormat.VerifyFrame(new(0, payload.Length, width, height, 0), payload, ref check);
         if (!chain.AsSpan(0, total).SequenceEqual(check.AsSpan(0, total)))
             throw new InvalidDataException("Zstd round-trip mismatch.");
-        return new(width, height, payload, corrected);
+        var portrait = classify ? PortraitClassifier.Classify(chain.AsSpan(0, total), width, height) : PortraitKind.Unknown;
+        return new(width, height, payload, corrected, portrait);
     }
 
     private static int RoundBlock(int n) => checked(n + 3) & ~3;
@@ -255,8 +240,6 @@ internal static class Zstd
     private static extern nuint ZSTD_compressBound(nuint size);
     [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
     private static extern nuint ZSTD_compress([Out] byte[] dst, nuint capacity, byte[] src, nuint length, int level);
-    [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
-    private static extern nuint ZSTD_decompress([Out] byte[] dst, nuint capacity, byte[] src, nuint length);
 
     internal static byte[] Compress(byte[] source, int length)
     {
@@ -264,11 +247,5 @@ internal static class Zstd
         nuint size = ZSTD_compress(output, (nuint)output.Length, source, (nuint)length, 3);
         if (size > (nuint)output.Length) throw new InvalidDataException("Zstd compression failed.");
         return output.AsSpan(0, (int)size).ToArray();
-    }
-
-    internal static void Decompress(byte[] source, int size, byte[] output, int expected)
-    {
-        if (ZSTD_decompress(output, (nuint)expected, source, (nuint)size) != (nuint)expected)
-            throw new InvalidDataException("Invalid Zstd frame or mip chain length.");
     }
 }

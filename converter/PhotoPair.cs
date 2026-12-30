@@ -7,10 +7,14 @@ namespace FMTextureOptimizer.Converter;
 
 internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Converted, int Bytes, int Position, bool LibraryOnly = false)
 {
-    internal static PhotoPair FromLibrary(string path, EncodedImage image, int index)
+    internal static PhotoPair FromBin(IBinSource source, int index)
     {
-        var view = Decode(image, image.Width, image.Height);
-        return new(path, view, view, image.Payload.Length, index, true);
+        var image = source.Images[index];
+        var frame = source.Frames[image.Frame];
+        byte[] compressed = GC.AllocateUninitializedArray<byte>(frame.Length);
+        source.ReadFrame(image.Frame, compressed);
+        var view = Decode(new(frame.Width, frame.Height, compressed, false), frame.Width, frame.Height);
+        return new(image.Path, view, view, compressed.Length, index, true);
     }
     // 预览和转换走同一编码器；只有预览需要借用 WIC 解码还原出的 BC3 顶层。
     internal static PhotoPair? Create(Selection input, CancellationToken token, int position = 0, int step = 1)
@@ -23,7 +27,7 @@ internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Conve
             token.ThrowIfCancellationRequested();
             try
             {
-                var bytes = File.ReadAllBytes(System.IO.Path.Combine(input.Root, item.Path));
+                var bytes = File.ReadAllBytes(item.Source(input.Root));
                 var result = encoder.Encode(bytes, token, out var original);
                 token.ThrowIfCancellationRequested();
                 if (!original.IsFrozen) original.Freeze();
@@ -62,8 +66,8 @@ internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Conve
     private static BitmapSource Decode(EncodedImage image, int w, int h)
     {
         int pw = image.Width, ph = image.Height;
-        byte[] chain = new byte[PortraitEncoder.ChainLength(pw, ph)];
-        Zstd.Decompress(image.Payload, image.Payload.Length, chain, chain.Length);
+        byte[] chain = [];
+        BinFormat.VerifyFrame(new(0, image.Payload.Length, pw, ph, 0), image.Payload, ref chain);
         // DDS 文件头只供内存预览，纹理包存的仍是完整裸块链。
         // https://learn.microsoft.com/windows/win32/direct3ddds/dds-header
         using var dds = new MemoryStream(128 + pw * ph);

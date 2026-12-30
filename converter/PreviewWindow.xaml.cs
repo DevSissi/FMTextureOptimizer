@@ -15,7 +15,7 @@ public partial class PreviewWindow : Window
         if (pair.LibraryOnly)
         {
             RightTitle.Visibility = RightView.Visibility = Visibility.Collapsed;
-            LeftTitle.Text = "本机图库";
+            LeftTitle.Text = "图包预览";
             Grid.SetColumnSpan(LeftTitle, 3);
             Grid.SetColumnSpan(LeftView, 3);
         }

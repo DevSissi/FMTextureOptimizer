@@ -1,26 +1,28 @@
 #requires -Version 7.3
-# 在独立的临时图包里验证发布程序，尤其是重新选择范围和恢复时的文件边界。
+# 使用发布程序和隔离的原件副本，覆盖图包选择、永久合并和恢复的文件边界。
 param(
     [Parameter(Mandatory)][string] $Converter,
     [Parameter(Mandatory)][string] $SamplePng,
     [string] $SampleJpeg,
-    [string] $SampleWebP
+    [string] $SampleWebP,
+    [string] $LegacyConverter
 )
 $ErrorActionPreference = 'Stop'
 $app = (Get-Item -LiteralPath $Converter).FullName
 $source = [IO.File]::ReadAllBytes((Get-Item -LiteralPath $SamplePng).FullName)
 $temp = [IO.Directory]::CreateTempSubdirectory('FMTextureOptimizer-')
 $folder = Join-Path $temp.FullName '图包 27\graphics'
-$legacy = [IO.Path]::GetFileName($app) -eq 'FacePackLab.Converter.exe'
-$pack = Join-Path $folder $(if ($legacy) { 'FacePackLab.cache' } else { 'FMTextureOptimizer' })
+$pack = Join-Path $folder 'FMTextureOptimizer'
+$exports = Join-Path $temp.FullName '导出 27'
 
-function Invoke-ConverterTest([string[]] $Options, [int] $Expected = 0) {
-    $info = [Diagnostics.ProcessStartInfo]::new($app)
+function Invoke-ConverterTest([string[]] $Options, [int] $Expected = 0, [string] $Executable = $app) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Executable)
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.WindowStyle = 'Hidden'
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = $info.StandardErrorEncoding = [Text.Encoding]::UTF8
     foreach ($option in $Options) { $info.ArgumentList.Add($option) }
     $child = [Diagnostics.Process]::Start($info)
     try {
@@ -30,147 +32,296 @@ function Invoke-ConverterTest([string[]] $Options, [int] $Expected = 0) {
         if ($child.ExitCode -ne $Expected) {
             throw "Unexpected exit $($child.ExitCode) for $Options. $($failure.Result) $($message.Result)"
         }
+        if ($Expected -ne 1 -and $message.Result) { $message.Result | ConvertFrom-Json }
     } finally { $child.Dispose() }
 }
 
-function Assert-ConvertedSet([string[]] $Expected) {
-    $rows = @(Import-Csv -LiteralPath "$pack\index.tsv" -Delimiter ([char]9))
-    if (!$legacy) {
-        $files = @(Get-ChildItem -LiteralPath $pack -Force | Select-Object -ExpandProperty Name)
-        $required = 'index.tsv', 'textures.bin', 'mappings.tsv', 'manifest.json'
-        if (Compare-Object $files $required -CaseSensitive) { throw "Unexpected texture pack files: $files" }
-        $metadata = Get-Content -LiteralPath "$pack\manifest.json" -Raw | ConvertFrom-Json
-        if ($metadata.format -cne 'FMTextureOptimizer' -or $metadata.imageCount -ne $Expected.Length) {
-            throw 'Unexpected texture manifest.'
+function Write-Sample([string] $Path, [byte[]] $Bytes) {
+    $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Path))
+    [IO.File]::WriteAllBytes($Path, $Bytes)
+}
+
+function Assert-Unchanged([string] $Path, [byte[]] $Bytes) {
+    if (![Linq.Enumerable]::SequenceEqual[byte]($Bytes, [IO.File]::ReadAllBytes($Path))) {
+        throw "Unexpected file change: $Path"
+    }
+}
+
+function Assert-Pack([string] $Path, [string[]] $Images, [hashtable] $Mappings = @{}) {
+    $index = Invoke-ConverterTest @('--inspect', $Path, '--list')
+    if ($index.Count -ne $Images.Length -or (Compare-Object $Images $index.Images.Path -CaseSensitive)) {
+        throw "Wrong image paths in $Path : $($index.Images.Path -join ', ')"
+    }
+    if ($index.Mappings -ne $Mappings.Count -or
+        ($Mappings.Count -gt 0 -and (Compare-Object @($Mappings.Keys) $index.Resources.Target -CaseSensitive))) {
+        throw "Wrong resource targets in $Path : $($index.Resources.Target -join ', ')"
+    }
+    foreach ($map in $index.Resources) {
+        if ($index.Images[$map.Image].Path -cne $Mappings[$map.Target]) {
+            throw "Wrong mapping in $Path for $($map.Target)"
         }
     }
-    if ($rows.Count -ne $Expected.Length -or
-        (Compare-Object -ReferenceObject $Expected -DifferenceObject $rows.path -CaseSensitive)) {
-        throw "Wrong paths in index: $($rows.path -join ', ')"
+    return $index
+}
+
+function Assert-Frame([byte[]] $Before, $Old, [byte[]] $After, $New) {
+    $left = [ArraySegment[byte]]::new($Before, $Old.Offset, $Old.Length)
+    $right = [ArraySegment[byte]]::new($After, $New.Offset, $New.Length)
+    if (![Linq.Enumerable]::SequenceEqual[byte]($left, $right)) {
+        throw "Compressed frame changed: $($Old.Path)"
     }
-    Invoke-ConverterTest @('--verify', $folder)
 }
 
 try {
-    $names = @('根目录.PNG', 'faces/01GUNZO/101.png', 'faces/02need/102.png',
-               'logos/101.png', '球衣 26-27/主场/103.png')
-    foreach ($name in $names) {
-        $path = Join-Path $folder $name
-        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
-        [IO.File]::WriteAllBytes($path, $source)
-    }
-    $xml = '<record><list id="maps"><record from="101" to="graphics/pictures/person/101/portrait"/></list></record>'
-    $config = "$folder\faces\01GUNZO\config.xml"
-    [IO.File]::WriteAllText($config, $xml)
-    $logoConfig = "$folder\logos\config.xml"
-    [IO.File]::WriteAllText($logoConfig, $xml.Replace('person/101/portrait', 'club/101/logo'))
-    Invoke-ConverterTest @('--convert', $folder, '--only', 'faces', '--only', '球衣 26-27')
-    Assert-ConvertedSet $names[1, 2, 4]
-    Invoke-ConverterTest @('--convert', $folder, '--only', '.')
-    Assert-ConvertedSet @($names[0])
-    Invoke-ConverterTest @('--convert', $folder)
-    Assert-ConvertedSet $names
-    foreach ($name in $names) {
-        if (![Linq.Enumerable]::SequenceEqual[byte]($source, [IO.File]::ReadAllBytes((Join-Path $folder $name)))) {
-            throw "Converting must preserve originals: $name"
-        }
-    }
-    if ([IO.File]::ReadAllText($config) -cne $xml) { throw 'Conversion changed a configuration.' }
-
-    if (!$legacy -and (Get-Content -LiteralPath "$pack\manifest.json" -Raw | ConvertFrom-Json).version -eq 2) {
-        # 两个文件的基本名相同，但其子目录和所属的 FM 资源都不同。
-        function Assert-IndependentMappings {
-            $ids = [Collections.Generic.List[string]]::new()
-            $maps = @{}
-            foreach ($line in [IO.File]::ReadLines("$pack\mappings.tsv")) {
-                $parts = $line.Split([char]9)
-                if ($parts[0] -eq 'image') { $ids.Add($parts[1]) }
-                if ($parts[0] -eq 'map') { $maps[$parts[2]] = $ids[[int]$parts[1]] }
+    # 让会被覆盖的队徽独占一帧，使只删除映射但仍保留旧纹理的回归可观测。
+    $bitmap = [Drawing.Bitmap]::new(92, 76)
+    $memory = [IO.MemoryStream]::new()
+    try {
+        for ($x = 0; $x -lt $bitmap.Width; $x++) {
+            for ($y = 0; $y -lt $bitmap.Height; $y++) {
+                $bitmap.SetPixel($x, $y, [Drawing.Color]::FromArgb(255, ($x * 11) % 256, ($y * 29) % 256, ($x * $y) % 256))
             }
-            if ($maps['graphics/pictures/person/101/portrait'] -cne $names[1] -or
-                $maps['graphics/pictures/club/101/logo'] -cne $names[3]) { throw 'Same-name mappings were lost.' }
         }
-        Assert-IndependentMappings
-        [IO.File]::Move($config, "$config.hold")
-        Invoke-ConverterTest @('--restore', $folder) 1
-        Invoke-ConverterTest @('--verify', $folder)
-        foreach ($name in $names[1, 2]) { [IO.File]::Move("$folder\$name", "$folder\$name.hold") }
-        Invoke-ConverterTest @('--convert', $folder)
-        Assert-ConvertedSet $names
-        Assert-IndependentMappings
-        Invoke-ConverterTest @('--restore', $folder) 1
-        foreach ($name in $names[1, 2]) { [IO.File]::Move("$folder\$name.hold", "$folder\$name") }
-        [IO.File]::Move("$config.hold", $config)
+        $bitmap.Save($memory, [Drawing.Imaging.ImageFormat]::Png)
+        $oldLogo = $memory.ToArray()
+    } finally { $memory.Dispose(); $bitmap.Dispose() }
+
+    $club = 'graphics/pictures/club/676/logo'
+    $maps = @{
+        'graphics/pictures/person/676/portrait'       = 'faces/图包/676.png'
+        'graphics/pictures/person/r-676/portrait'     = 'faces/神童/r-676.png'
+        $club                                        = 'pictures/Logos/676.png'
+        'graphics/pictures/comp/676/logo'             = 'pictures/赛事/676.png'
+        'graphics/pictures/comp/676/trophy'           = 'pictures/奖杯/676.png'
+        'graphics/pictures/team/676/kits/home'        = 'pictures/2d/home.png'
+        'graphics/pictures/team/676/kits/away'        = 'pictures/2d/away .png'
+        'graphics/pictures/team/676/kits/third'       = 'pictures/2d/third.png'
+        'graphics/pictures/team/676/kits/gk_home'     = 'pictures/2d/gk.png'
+        'graphics/pictures/team/676/kit_textures/gk_home' = 'pictures/3d/gk.png'
+    }
+    $images = @($maps.Values) + 'pictures/备用图.png'
+    $originals = @{ '根目录.PNG' = $source }
+    foreach ($name in $images) { $originals[$name] = $source }
+    $originals[$maps[$club]] = $oldLogo
+    foreach ($group in ($maps.GetEnumerator() | Group-Object { [IO.Path]::GetDirectoryName($_.Value) })) {
+        $xml = '<record><list id="maps">'
+        foreach ($row in $group.Group) {
+            $xml += '<record from="{0}" to="{1}"/>' -f [IO.Path]::GetFileNameWithoutExtension($row.Value), $row.Key
+        }
+        $originals["$($group.Name)\config.xml"] = [Text.Encoding]::UTF8.GetBytes($xml + '</list></record>')
+    }
+    foreach ($name in $originals.Keys) { Write-Sample "$folder\$name" $originals[$name] }
+    $null = [IO.Directory]::CreateDirectory($exports)
+
+    $selection = @('--convert', $folder, '--only', 'faces', '--only', 'faces/图包', '--only', 'pictures')
+    $null = Invoke-ConverterTest ($selection + '--separate')
+    if (Compare-Object @('faces.bin', 'pictures.bin') (Get-ChildItem -LiteralPath $pack -Force).Name) {
+        throw 'Expected exactly two independent BIN files.'
+    }
+    foreach ($group in 'faces', 'pictures') {
+        $subset = @{}
+        foreach ($key in $maps.Keys) {
+            if ($maps[$key].StartsWith("$group/")) { $subset[$key] = $maps[$key] }
+        }
+        $null = Assert-Pack "$pack\$group.bin" ($images -like "$group/*") $subset
+    }
+    $null = Invoke-ConverterTest @('--verify', $folder)
+    $null = Invoke-ConverterTest @('--convert', $folder, '--only', 'pictures/3d', '--separate',
+        '--out-dir', $exports, '--name', '3D 球衣.bin')
+    $null = Assert-Pack "$exports\3D 球衣.bin" @('pictures/3d/gk.png') @{
+        'graphics/pictures/team/676/kit_textures/gk_home' = 'pictures/3d/gk.png'
+    }
+    $null = Invoke-ConverterTest @('--convert', $folder, '--only', '.', '--output', "$exports\散图.bin")
+    $null = Assert-Pack "$exports\散图.bin" @('根目录.PNG')
+    $main = "$exports\00-主包.bin"
+    $null = Invoke-ConverterTest ($selection + @('--output', $main))
+    $base = Assert-Pack $main $images $maps
+    if ($base.Frames -ne 2) { throw 'Copies of identical content must share one frame.' }
+    $before = [IO.File]::ReadAllBytes($main)
+    $null = Invoke-ConverterTest ($selection + @('--output', $main)) 1
+    Assert-Unchanged $main $before
+    $null = Invoke-ConverterTest @('--delete-originals', $folder) 1
+
+    # 恢复需要每份启用包的原件。任意一份缺失都不能先移除其他包。
+    $disabled = "$pack\备份.bin.disabled"
+    [IO.File]::Copy($main, $disabled)
+    $foreign = "$pack\approved.tsv"
+    [IO.File]::WriteAllText($foreign, 'unrelated')
+    foreach ($required in 'pictures\3d\config.xml', 'faces\图包\676.png') {
+        [IO.File]::Move("$folder\$required", "$folder\$required.hold")
+        $null = Invoke-ConverterTest @('--restore', $folder) 1
+        foreach ($item in 'faces', 'pictures') {
+            if (![IO.File]::Exists("$pack\$item.bin")) { throw "Partial restore after missing $required" }
+        }
+        [IO.File]::Move("$folder\$required.hold", "$folder\$required")
+    }
+    $null = Invoke-ConverterTest @('--restore', $folder)
+    if (Get-ChildItem -LiteralPath $pack -Filter '*.bin') { throw 'Active BIN files were not removed.' }
+    Assert-Unchanged $disabled $before
+    if ([IO.File]::ReadAllText($foreign) -cne 'unrelated') { throw 'Foreign file changed.' }
+
+    $patchRoot = Join-Path $temp.FullName '新图'
+    $update = "$exports\01-更新.bin"
+    $newPath = '更新/676.png'
+    Write-Sample "$patchRoot\$newPath" $source
+    $patchXml = '<record><list id="maps"><record from="676" to="' + $club + '"/></list></record>'
+    [IO.File]::WriteAllText("$patchRoot\更新\config.xml", $patchXml)
+    $null = Invoke-ConverterTest @('--convert', $patchRoot, '--output', $update)
+    $patch = Assert-Pack $update @($newPath) @{ $club = $newPath }
+    $patchBytes = [IO.File]::ReadAllBytes($update)
+    $updatedMaps = $maps.Clone()
+    $updatedMaps[$club] = $newPath
+    $updatedImages = @($images -cne $maps[$club]) + $newPath
+    $combined = "$exports\永久合并.bin"
+    $merge = @('--merge', $main, $update, '--output', $combined)
+    $preview = Invoke-ConverterTest ($merge + '--preview')
+    $stats = $preview.Results[0].Stats
+    if ([IO.File]::Exists($combined) -or $stats.Replaced -ne 1 -or $stats.Retained -lt 1 -or
+        $stats.SavedBytes -le 0) { throw 'Incorrect merge preview.' }
+    $null = Invoke-ConverterTest $merge
+    $result = Assert-Pack $combined $updatedImages $updatedMaps
+    $mergedBytes = [IO.File]::ReadAllBytes($combined)
+    if ($result.Frames -ne 1 -or $mergedBytes.Length -ge $before.Length -or
+        $stats.EstimatedBytes -ne $mergedBytes.Length) { throw 'Superseded texture bytes were not reclaimed.' }
+    Assert-Frame $patchBytes $patch.Images[0] $mergedBytes $result.Images[0]
+    $reverse = "$exports\相反顺序.bin"
+    $null = Invoke-ConverterTest @('--merge', $update, $main, '--output', $reverse)
+    $null = Assert-Pack $reverse $images $maps
+    Assert-Unchanged $main $before
+    Assert-Unchanged $update $patchBytes
+
+    # 两份图包可以用同一相对路径指向不同球队。路径相同仍要根据映射序号取回各自的帧。
+    $other = 'graphics/pictures/club/677/logo'
+    $aliasRoot = Join-Path $temp.FullName '同路径'
+    $alias = "$exports\同路径.bin"
+    Write-Sample "$aliasRoot\$($maps[$club])" $source
+    [IO.File]::WriteAllText("$aliasRoot\pictures\Logos\config.xml", $patchXml.Replace($club, $other))
+    $null = Invoke-ConverterTest @('--convert', $aliasRoot, '--append', $main, '--output', $alias)
+    $aliases = $maps.Clone()
+    $aliases[$other] = $maps[$club]
+    $both = Assert-Pack $alias ($images + $maps[$club]) $aliases
+    $bothBytes = [IO.File]::ReadAllBytes($alias)
+    $old = $both.Resources | Where-Object Target -CEQ $club
+    $new = $both.Resources | Where-Object Target -CEQ $other
+    Assert-Frame $before ($base.Images | Where-Object Path -CEQ $maps[$club]) $bothBytes $both.Images[$old.Image]
+    Assert-Frame $patchBytes $patch.Images[0] $bothBytes $both.Images[$new.Image]
+
+    $target = "$exports\追加.bin"
+    [IO.File]::Copy($main, $target)
+    $append = @('--convert', $patchRoot, '--append', $target)
+    $null = Invoke-ConverterTest $append 1
+    Assert-Unchanged $target $before
+    $lock = [IO.File]::Open($target, 'Open', 'Read', 'Read')
+    try { $null = Invoke-ConverterTest ($append + '--replace') 1 } finally { $lock.Dispose() }
+    Assert-Unchanged $target $before
+    $null = Invoke-ConverterTest ($append + '--replace')
+    $appended = Assert-Pack $target $updatedImages $updatedMaps
+    $null = Invoke-ConverterTest ($append + '--replace')
+    $repeated = Assert-Pack $target $updatedImages $updatedMaps
+    if ($repeated.Frames -ne 1 -or $repeated.Configs -ne $appended.Configs) {
+        throw 'Appending identical images introduced duplicate frames or configurations.'
     }
 
-    # 原图缺失时移除纹理包会导致游戏再也找不到图片。
-    $sample = Join-Path $folder $names[1]
-    [IO.File]::Move($sample, "$sample.hold")
-    Invoke-ConverterTest @('--restore', $folder) 1
-    [IO.File]::Move("$sample.hold", $sample)
-    Assert-ConvertedSet $names
-    $unknown = Join-Path $pack 'approved.tsv'
-    [IO.File]::WriteAllText($unknown, 'Preserve this file')
-    Invoke-ConverterTest @('--restore', $folder) 1
-    Invoke-ConverterTest @('--convert', $folder) 1
-    if ([IO.File]::ReadAllText($unknown) -cne 'Preserve this file') { throw 'Foreign file changed.' }
-    Remove-Item -LiteralPath $unknown
-    Assert-ConvertedSet $names
+    # 损坏输入无法通过校验或覆盖现有包。移到没有任何 XML、原图的目录仍可独立校验好包。
+    $standalone = Join-Path $temp.FullName '独立\FMTextureOptimizer'
+    $bad = "$standalone\坏包.bin"
+    $corrupt = $patchBytes.Clone()
+    $corrupt[$patch.Images[0].Offset] = $corrupt[$patch.Images[0].Offset] -bxor 1
+    Write-Sample $bad $corrupt
+    $renamed = "$standalone\已改名.bin"
+    [IO.File]::Copy($combined, $renamed)
+    $null = Invoke-ConverterTest @('--verify', $bad) 1
+    $null = Invoke-ConverterTest @('--merge', $renamed, $bad, '--output', $renamed, '--replace') 1
+    Assert-Unchanged $renamed $mergedBytes
+    $null = Invoke-ConverterTest @('--verify', $renamed)
+    [IO.File]::Move($bad, "$bad.disabled")
+    $null = Invoke-ConverterTest @('--restore', (Split-Path $standalone)) 1
+    Assert-Unchanged $renamed $mergedBytes
 
-    Invoke-ConverterTest @('--restore', $folder)
-    if (Test-Path -LiteralPath $pack) { throw 'Texture pack was not removed.' }
-    if ([IO.File]::ReadAllText($config) -cne $xml) { throw 'Original XML changed.' }
-    foreach ($name in $names) {
-        $current = [IO.File]::ReadAllBytes((Join-Path $folder $name))
-        if (![Linq.Enumerable]::SequenceEqual[byte]($source, $current)) { throw "Original changed: $name" }
+    Write-Sample "$patchRoot\坏图\bad.webp" ([byte[]](1, 2, 3))
+    $partial = "$exports\部分成功.bin"
+    $convert = @('--convert', $patchRoot, '--output', $partial)
+    $report = Invoke-ConverterTest $convert 2
+    if ($report.Skipped.Count -ne 1) { throw 'Missing skipped image details.' }
+    $null = Assert-Pack $partial @($newPath) @{ $club = $newPath }
+    $partialBefore = [IO.File]::ReadAllBytes($partial)
+    Write-Sample "$patchRoot\更新\extra.png" $source
+    $null = Invoke-ConverterTest ($convert + '--replace') 3
+    Assert-Unchanged $partial $partialBefore
+    $null = Invoke-ConverterTest ($convert + @('--replace', '--accept-partial')) 2
+    $null = Assert-Pack $partial @($newPath, '更新/extra.png') @{ $club = $newPath }
+    $accepted = [IO.File]::ReadAllBytes($partial)
+    $null = Invoke-ConverterTest @('--convert', $patchRoot, '--only', '坏图', '--output', $partial, '--replace', '--accept-partial') 3
+    Assert-Unchanged $partial $accepted
+    Assert-Unchanged "$patchRoot\坏图\bad.webp" ([byte[]](1, 2, 3))
+    Assert-Unchanged "$patchRoot\$newPath" $source
+    if ([IO.File]::ReadAllText("$patchRoot\更新\config.xml") -cne $patchXml) { throw 'Update XML changed.' }
+
+    if ($LegacyConverter) {
+        $oldApp = (Get-Item -LiteralPath $LegacyConverter).FullName
+        $oldRoot = Join-Path $temp.FullName '旧版\graphics'
+        foreach ($name in $originals.Keys) { Write-Sample "$oldRoot\$name" $originals[$name] }
+        $null = Invoke-ConverterTest @('--convert', $oldRoot) 0 $oldApp
+        $oldPack = "$oldRoot\FMTextureOptimizer"
+        if (![IO.Directory]::Exists($oldPack)) { $oldPack = "$oldRoot\FacePackLab.cache" }
+        $legacyFiles = @{}
+        foreach ($file in (Get-ChildItem -LiteralPath $oldPack -File)) {
+            $legacyFiles[$file.Name] = [IO.File]::ReadAllBytes($file.FullName)
+        }
+        $data = if ($legacyFiles.ContainsKey('textures.bin')) { 'textures.bin' } else { 'data.bin' }
+        $rows = @(Import-Csv -LiteralPath "$oldPack\index.tsv" -Delimiter ([char]9))
+        # 1.3 的映射已自包含，迁移时故意不提供旧目录中的 XML 或图片。
+        $portable = $legacyFiles.ContainsKey('manifest.json') -and
+            (Get-Content -LiteralPath "$oldPack\manifest.json" -Raw | ConvertFrom-Json).version -eq 2
+        if ($portable) {
+            [IO.Directory]::Move("$oldRoot\faces", "$oldRoot\faces.hold")
+            [IO.Directory]::Move("$oldRoot\pictures", "$oldRoot\pictures.hold")
+            [IO.File]::Move("$oldRoot\根目录.PNG", "$oldRoot\根目录.PNG.hold")
+        }
+        $null = Invoke-ConverterTest @('--verify', $oldRoot)
+        $migrated = "$exports\旧包升级.bin"
+        $null = Invoke-ConverterTest @('--migrate', $oldPack, '--output', $migrated)
+        $index = Assert-Pack $migrated $rows.path $maps
+        $newData = [IO.File]::ReadAllBytes($migrated)
+        foreach ($row in $rows) {
+            $image = $index.Images | Where-Object Path -CEQ $row.path
+            Assert-Frame $legacyFiles[$data] $row $newData $image
+        }
+        $subset = "$exports\仅头像.bin"
+        $null = Invoke-ConverterTest @('--migrate', $oldPack, '--only', 'faces', '--exclude', 'faces/神童',
+            '--compact', '--output', $subset)
+        $null = Assert-Pack $subset @('faces/图包/676.png') @{
+            'graphics/pictures/person/676/portrait' = 'faces/图包/676.png'
+        }
+        foreach ($name in $legacyFiles.Keys) { Assert-Unchanged "$oldPack\$name" $legacyFiles[$name] }
+        "PASS: migrated $($rows.Count) original compressed frames from $oldApp."
     }
+
     if ($SampleJpeg -and $SampleWebP) {
-        $mixed = Join-Path $folder 'pictures'
-        $null = [IO.Directory]::CreateDirectory($mixed)
-        $originals = @{'1.jpg'=$SampleJpeg; '2.JPEG'=$SampleJpeg; '3.jfif'=$SampleJpeg;
-            '4.webp'=$SampleWebP; '5.png'=$SampleWebP; '6.png'=$SamplePng}
-        $content = '<record><list id="maps">'
-        foreach ($name in $originals.Keys) {
+        $mixed = @{ '1.jpg' = $SampleJpeg; '2.JPEG' = $SampleJpeg; '3.jfif' = $SampleJpeg;
+            '4.webp' = $SampleWebP; '5.png' = $SampleWebP; '6.png' = $SamplePng }
+        $mixedMaps = @{}
+        $xml = '<record><list id="maps">'
+        foreach ($name in $mixed.Keys) {
             $id = [IO.Path]::GetFileNameWithoutExtension($name)
-            [IO.File]::Copy((Get-Item -LiteralPath $originals[$name]).FullName, "$mixed\$name")
-            $content += ('<record from="{0}" to="graphics/pictures/club/{0}/logo"/>' -f $id)
+            $key = "graphics/pictures/club/$id/logo"
+            $mixedMaps[$key] = "混合/$name"
+            $originals["混合/$name"] = [IO.File]::ReadAllBytes((Get-Item -LiteralPath $mixed[$name]).FullName)
+            Write-Sample "$folder\混合\$name" $originals["混合/$name"]
+            $xml += '<record from="{0}" to="{1}"/>' -f $id, $key
         }
-        $content += '</list></record>'
-        [IO.File]::WriteAllText("$mixed\config.xml", $content)
-        Invoke-ConverterTest @('--convert', $folder, '--only', 'pictures')
-        Assert-ConvertedSet @($originals.Keys | ForEach-Object { "pictures/$_" })
-        if ((Select-String -LiteralPath "$pack\mappings.tsv" -Pattern '^map\s').Count -ne $originals.Count) {
-            throw 'Missing image mappings for mixed input.'
-        }
-        Invoke-ConverterTest @('--restore', $folder)
-        foreach ($name in $originals.Keys) {
-            $before = [IO.File]::ReadAllBytes((Get-Item -LiteralPath $originals[$name]).FullName)
-            $after = [IO.File]::ReadAllBytes("$mixed\$name")
-            if (![Linq.Enumerable]::SequenceEqual[byte]($before, $after)) { throw "Original changed: $name" }
-        }
-        if ([IO.File]::ReadAllText("$mixed\config.xml") -cne $content) { throw 'Mixed XML changed.' }
+        $originals['混合/config.xml'] = [Text.Encoding]::UTF8.GetBytes($xml + '</list></record>')
+        Write-Sample "$folder\混合\config.xml" $originals['混合/config.xml']
+        $null = Invoke-ConverterTest @('--convert', $folder, '--only', '混合')
+        $null = Assert-Pack "$pack\Main.bin" @($mixedMaps.Values) $mixedMaps
+        $null = Invoke-ConverterTest @('--restore', $folder)
     }
-    if (!$legacy) {
-        # 实际球衣包中有扩展名前带空格的文件，XML 的 from 也保留这个空格。
-        $kits = Join-Path $folder 'kits'
-        $null = [IO.Directory]::CreateDirectory($kits)
-        [IO.File]::WriteAllBytes("$kits\team away .png", $source)
-        [IO.File]::WriteAllText("$kits\config.xml",
-            '<record><list id="maps"><record from="team away " to="graphics/pictures/team/1/kits/away"/></list></record>')
-        $invalid = Join-Path $folder 'broken'
-        $null = [IO.Directory]::CreateDirectory($invalid)
-        [IO.File]::WriteAllBytes("$invalid\bad.webp", [byte[]](1, 2, 3))
-        Invoke-ConverterTest @('--convert', $folder, '--only', 'kits', '--only', 'broken') 2
-        Assert-ConvertedSet @('kits/team away .png')
-        if ('broken' -in (Get-Content -LiteralPath "$pack\manifest.json" -Raw | ConvertFrom-Json).selection) {
-            throw 'An empty source group was included in the manifest.'
-        }
-        if (!(Select-String -LiteralPath "$pack\mappings.tsv" -Pattern 'graphics/pictures/team/1/kits/away' -Quiet)) {
-            throw 'A space before the file extension was lost.'
-        }
-        Invoke-ConverterTest @('--restore', $folder)
+    foreach ($name in $originals.Keys) { Assert-Unchanged "$folder\$name" $originals[$name] }
+    if (Get-ChildItem -LiteralPath $exports -Force | Where-Object Extension -NE '.bin') {
+        throw 'Unexpected sidecar or temporary files in the output directory.'
     }
-    'PASS: selection, rebuild, texture pack verification, restore and preservation of originals.'
+    "PASS: merged $($before.Length + $patchBytes.Length) bytes into $($mergedBytes.Length) bytes, saved $($stats.SavedBytes) frame bytes."
+    'PASS: independent BINs, selection, semantic merge, frame reuse, failure handling, verification and restore.'
 } finally {
     $resolved = (Resolve-Path -LiteralPath $temp.FullName).ProviderPath
     if ($resolved -ne $temp.FullName -or $temp.Parent.FullName -ne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -or

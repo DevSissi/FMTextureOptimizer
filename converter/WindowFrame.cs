@@ -79,15 +79,17 @@ public partial class MainWindow
 
     private void RefreshPath()
     {
-        if (selection == null) return;
-        CompactPath.Visibility = SourceFolder.IsKeyboardFocusWithin ? Visibility.Collapsed : Visibility.Visible;
-        ShortPath.Text = Compact(selection.Root, ShortPath, 1);
-        OutputPath.Text = selection.Gallery != null && selection.Installed == PackLayout.Legacy
-            ? "旧版纹理包（只读）" : Compact(selection.Destination, OutputPath, 3);
+        CompactPath.Visibility = Visible(selection != null && !SourceFolder.IsKeyboardFocusWithin);
+        CompactOutput.Visibility = Visible(!OutputPath.IsKeyboardFocusWithin);
+        ShortPath.Text = paths.Length > 1 && selection != null
+            ? $"{paths.Length:N0} 个文件夹   " + string.Join("、", paths.Select(path =>
+                selection.VirtualRoot ? Path.GetFileName(path) : Path.GetRelativePath(selection.Root, path)))
+            : Compact(SourceFolder.Text, ShortPath);
+        ShortOutput.Text = Compact(OutputPath.Text, ShortOutput);
     }
 
     // 保留盘符与最末几级。编辑、复制与悬停仍使用完整的用户路径。
-    private static string Compact(string path, TextBlock text, int lines)
+    private static string Compact(string path, TextBlock text)
     {
         if (text.ActualWidth < 30) return path;
         var face = new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch);
@@ -96,9 +98,7 @@ public partial class MainWindow
         {
             var measure = new FormattedText(value, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
                 face, text.FontSize, Brushes.Black, dpi);
-            if (lines == 1) return measure.Width <= text.ActualWidth - 5;
-            measure.MaxTextWidth = text.ActualWidth - 5;
-            return measure.Height <= lines * 20;
+            return measure.Width <= text.ActualWidth - 5;
         }
         if (Fits(path)) return path;
         var root = Path.GetPathRoot(path) ?? "";
@@ -118,6 +118,7 @@ public partial class MainWindow
             return;
         }
         if (e.Key == Key.Escape && active != null) Stop();
+        else if (e.Key == Key.F5 && !converting) Rescan(sender, e);
         else if (e.Key == Key.O && !converting && Keyboard.Modifiers == ModifierKeys.Control) Browse(sender, e);
         else if (e.Key == Key.Enter && !SourceFolder.IsKeyboardFocused &&
                  Keyboard.Modifiers == ModifierKeys.Control && ConvertButton.IsVisible && ConvertButton.IsEnabled) Start(sender, e);

@@ -20,17 +20,11 @@ internal static class GraphicsFolder
         return null;
     }
 
-    internal static string? Alternative(string path)
+    internal static string? FindRoot(string directory)
     {
-        path = Path.TrimEndingDirectorySeparator(path);
-        string? other = null;
-        if (Path.GetFileName(path).Equals("graphics", StringComparison.OrdinalIgnoreCase))
-            other = Path.Combine(path, "faces");
-        else if (Path.GetFileName(path).Equals("faces", StringComparison.OrdinalIgnoreCase) &&
-                 Path.GetDirectoryName(path) is string parent &&
-                 Path.GetFileName(parent).Equals("graphics", StringComparison.OrdinalIgnoreCase))
-            other = parent;
-        return other != null && Accessible(other) ? other : null;
+        for (var folder = new DirectoryInfo(directory); folder != null; folder = folder.Parent)
+            if (folder.Name.Equals("graphics", StringComparison.OrdinalIgnoreCase)) return folder.FullName;
+        return null;
     }
 
     private static bool Accessible(string path)
