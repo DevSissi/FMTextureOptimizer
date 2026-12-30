@@ -15,9 +15,9 @@ internal readonly record struct MergeFrame(IBinSource Source, int Index)
     }
 }
 
-internal sealed class MergeFrames
+internal sealed class MergeFrames(int capacity)
 {
-    private readonly List<MergeFrame> sources = [];
+    private readonly List<MergeFrame> sources = new(capacity);
     private byte[] current = [], other = [];
     internal int Count => sources.Count;
     internal long Bytes { get; private set; }
@@ -58,7 +58,8 @@ internal sealed class MergeFrames
             if (!sizes.Add(shape)) duplicates.Add(shape);
         }
 
-        var output = new List<MergeFrame>();
+        // 候选链只指向已整理完的前缀，可以复用帧表，不再复制全部来源。
+        int count = 0;
         var remap = new int[sources.Count];
         var candidates = new Dictionary<((int, int, int), uint), int>();
         var next = new int[sources.Count];
@@ -84,7 +85,7 @@ internal sealed class MergeFrames
                 while (match >= 0)
                 {
                     if (data.IsEmpty) data = source.Read(ref current);
-                    if (data.SequenceEqual(output[match].Read(ref other))) break;
+                    if (data.SequenceEqual(sources[match].Read(ref other))) break;
                     match = next[match];
                 }
                 if (match >= 0)
@@ -92,14 +93,15 @@ internal sealed class MergeFrames
                     remap[i] = match;
                     continue;
                 }
-                next[output.Count] = head;
-                candidates[key] = output.Count;
+                next[count] = head;
+                candidates[key] = count;
             }
-            remap[i] = output.Count;
-            output.Add(source);
+            remap[i] = count;
+            sources[count++] = source;
         }
+        sources.RemoveRange(count, sources.Count - count);
         for (int i = 0; i < images.Count; i++)
             images[i] = images[i] with { Frame = remap[images[i].Frame] };
-        return output;
+        return sources;
     }
 }

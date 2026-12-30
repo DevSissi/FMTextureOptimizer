@@ -17,11 +17,12 @@ internal static class MergeEngine
     {
         token.ThrowIfCancellationRequested();
         if (inputs.Count == 0) throw new InvalidDataException("No input packs.");
-        var frames = new MergeFrames();
-        var images = new List<BinImage>();
-        var configs = new List<BinConfig>();
-        var owners = new List<int>();
-        var mappings = new List<BinMapping>();
+        var frames = new MergeFrames(inputs.Sum(input => input.Frames.Count));
+        var images = new List<BinImage>(inputs.Sum(input => input.Images.Count));
+        int configCount = inputs.Sum(input => input.Configs.Count);
+        var configs = new List<BinConfig>(configCount);
+        var owners = new List<int>(configCount);
+        var mappings = new List<BinMapping>(inputs.Sum(input => input.Mappings.Count));
         for (int i = 0; i < inputs.Count; i++)
         {
             var input = inputs[i];
@@ -45,18 +46,19 @@ internal static class MergeEngine
         int baseline = inputs.Count > 1 || compactWithin ? inputs[0].Images.Count : 0;
         int retained = 0;
         var indices = new int[images.Count];
-        var kept = new List<BinImage>();
+        int kept = 0;
         for (int i = 0; i < images.Count; i++)
         {
             if (selection.Removed[i]) continue;
             if (i < baseline) retained++;
-            indices[i] = kept.Count;
-            kept.Add(images[i]);
+            indices[i] = kept;
+            images[kept++] = images[i];
         }
+        images.RemoveRange(kept, images.Count - kept);
 
-        var unique = frames.Compact(kept, token);
-        int reused = kept.Count - unique.Count;
-        var paths = ResolvePaths(kept, retained, token);
+        var unique = frames.Compact(images, token);
+        int reused = images.Count - unique.Count;
+        var paths = ResolvePaths(images, retained, token);
         var disputed = new Dictionary<string, int>(StringComparer.Ordinal);
         var conflicts = new HashSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < mappings.Count; i++)
@@ -71,11 +73,11 @@ internal static class MergeEngine
 
         var table = unique.Select(frame => frame.Info).ToArray();
         token.ThrowIfCancellationRequested();
-        long estimated = BinWriter.EstimateBytes(table, kept, configs, mappings);
+        long estimated = BinWriter.EstimateBytes(table, images, configs, mappings);
         long saved = frames.Bytes - table.Sum(frame => (long)frame.Length);
-        var stats = new MergeStats(kept.Count - paths.Retained, reused, selection.Replaced, paths.Retained,
-            conflicts.Count + paths.Conflicts, kept.Count, unique.Count, estimated, saved);
-        return new MergePlan(unique, kept, configs, mappings, stats);
+        var stats = new MergeStats(images.Count - paths.Retained, reused, selection.Replaced, paths.Retained,
+            conflicts.Count + paths.Conflicts, images.Count, unique.Count, estimated, saved);
+        return new MergePlan(unique, images, configs, mappings, stats);
     }
 
     // FM 按登记顺序选择最后的候选。只有完整配置中同一原始目标、同一可靠语义可以互相替代。
@@ -84,20 +86,25 @@ internal static class MergeEngine
         List<BinImage> images, List<BinConfig> configs, List<int> owners, MergeFrames frames,
         bool compactWithin, CancellationToken token)
     {
-        var winners = new Dictionary<string, BinMapping>(StringComparer.Ordinal);
+        var winners = new Dictionary<string, int>(mappings.Count, StringComparer.Ordinal);
         var alternatives = new Dictionary<(int Config, string Target), int>();
         var uncertain = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var map in mappings)
+        for (int i = 0; i < mappings.Count; i++)
         {
             token.ThrowIfCancellationRequested();
+            var map = mappings[i];
             if (!configs[map.Config].Complete || !ResourceKeys.IsReliable(map.Resource))
                 uncertain.Add(map.Target);
-            var key = (map.Config, map.Target);
-            if (!alternatives.TryAdd(key, map.Image) && alternatives[key] != map.Image)
-                uncertain.Add(map.Target);
-            if (winners.TryGetValue(map.Target, out var previous) && previous.Resource != map.Resource)
-                uncertain.Add(map.Target);
-            winners[map.Target] = map;
+            if (winners.TryGetValue(map.Target, out int prior))
+            {
+                // 只为重复目标记下各配置的首张图。旧包中同一配置的记录可能不连续。
+                var previous = mappings[prior];
+                alternatives.TryAdd((previous.Config, map.Target), previous.Image);
+                if (previous.Resource != map.Resource ||
+                    alternatives.TryGetValue((map.Config, map.Target), out int other) && other != map.Image)
+                    uncertain.Add(map.Target);
+            }
+            winners[map.Target] = i;
         }
 
         int count = 0;
@@ -107,7 +114,8 @@ internal static class MergeEngine
         {
             token.ThrowIfCancellationRequested();
             var map = mappings[i];
-            var winner = winners[map.Target];
+            // 当前目标的最后一行必在 i 或其后，尚未被前面保留的行覆盖。
+            var winner = mappings[winners[map.Target]];
             // 同内容的不同路径保留关联。以后再次永久合并时，仍能判断这些别名是否已被替换。
             if (map.Config != winner.Config && !uncertain.Contains(map.Target) &&
                 (compactWithin || owners[map.Config] != owners[winner.Config]) &&
@@ -134,7 +142,7 @@ internal static class MergeEngine
     private static (int[] Aliases, int Retained, int Conflicts) ResolvePaths(List<BinImage> images,
         int baseline, CancellationToken token)
     {
-        var paths = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var paths = new Dictionary<string, int>(images.Count, StringComparer.OrdinalIgnoreCase);
         var versions = new Dictionary<(int Path, int Frame), int>();
         var conflicts = new HashSet<int>();
         var latest = new int[images.Count];
