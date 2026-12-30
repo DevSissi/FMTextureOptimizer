@@ -5,10 +5,9 @@ using System.Windows.Media.Imaging;
 
 namespace FMTextureOptimizer.Converter;
 
-internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Converted, BinFrame Frame, int Position,
-    bool LibraryOnly = false)
+internal static class CodecLabels
 {
-    internal string CodecName => Frame.Codec switch
+    internal static string DisplayName(this FrameCodec codec) => codec switch
     {
         FrameCodec.Bc1Zstd => "BC1 + Zstd",
         FrameCodec.Bc3Zstd => "BC3 + Zstd",
@@ -16,6 +15,12 @@ internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Conve
         FrameCodec.Bc3Crunch => "BC3 + Crunch",
         _ => throw new InvalidDataException("Unknown texture frame codec.")
     };
+}
+
+internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Converted, BinFrame Frame, int Position,
+    bool LibraryOnly = false)
+{
+    internal string CodecName => Frame.Codec.DisplayName();
 
     internal static PhotoPair FromBin(IBinSource source, int index)
     {

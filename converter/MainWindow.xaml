@@ -577,12 +577,12 @@
                     <Border Grid.Row="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1">
                         <Grid x:Name="PackHeader" Margin="20,0">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="26"/><ColumnDefinition/><ColumnDefinition Width="96"/>
-                                <ColumnDefinition Width="80"/><ColumnDefinition Width="86"/><ColumnDefinition Width="102"/><ColumnDefinition Width="164"/>
+                                <ColumnDefinition Width="26"/><ColumnDefinition/><ColumnDefinition Width="78"/>
+                                <ColumnDefinition Width="76"/><ColumnDefinition Width="86"/><ColumnDefinition Width="86"/><ColumnDefinition Width="164"/>
                             </Grid.ColumnDefinitions>
                             <CheckBox x:Name="CheckAllPacks" Style="{StaticResource Check}" Click="CheckAllBins" HorizontalAlignment="Left"
                                       ToolTip="全选或清空可合并的 BIN" AutomationProperties.Name="全选可合并的 BIN"/>
-                            <TextBlock Grid.Column="1" Style="{StaticResource Note}" Text="文件名"/>
+                            <TextBlock Grid.Column="1" Style="{StaticResource Note}" Text="文件名 / 格式"/>
                             <TextBlock Grid.Column="2" Style="{StaticResource Note}" Text="状态" HorizontalAlignment="Center"/>
                             <TextBlock Grid.Column="3" Style="{StaticResource Note}" Text="图片数" HorizontalAlignment="Right" Margin="0,0,10,0"/>
                             <TextBlock Grid.Column="4" Style="{StaticResource Note}" Text="大小" HorizontalAlignment="Right" Margin="0,0,10,0"/>
@@ -601,7 +601,7 @@
                                     <Setter.Value>
                                         <ControlTemplate TargetType="ListBoxItem">
                                             <Border x:Name="Row" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Background="Transparent">
-                                                <Grid Height="47">
+                                                <Grid MinHeight="52">
                                                     <ContentPresenter Margin="20,0"/>
                                                     <Border x:Name="Bar" Width="3" Margin="0,5" CornerRadius="1.5" HorizontalAlignment="Left"/>
                                                     <Border x:Name="Focus" IsHitTestVisible="False" BorderThickness="1"/>
@@ -625,8 +625,8 @@
                             <DataTemplate>
                                 <Grid ToolTip="{Binding Hint}">
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="26"/><ColumnDefinition/><ColumnDefinition Width="96"/>
-                                        <ColumnDefinition Width="80"/><ColumnDefinition Width="86"/><ColumnDefinition Width="102"/><ColumnDefinition Width="164"/>
+                                        <ColumnDefinition Width="26"/><ColumnDefinition/><ColumnDefinition Width="78"/>
+                                        <ColumnDefinition Width="76"/><ColumnDefinition Width="86"/><ColumnDefinition Width="86"/><ColumnDefinition Width="164"/>
                                     </Grid.ColumnDefinitions>
                                     <CheckBox x:Name="CheckPackButton" Style="{StaticResource Check}" Click="CheckPack" HorizontalAlignment="Left"
                                               AutomationProperties.Name="{Binding Name}" IsChecked="{Binding Included, Mode=OneWay}"/>
@@ -636,9 +636,18 @@
                                                 ToolTip="预览图包" AutomationProperties.Name="预览图包">
                                             <TextBlock Style="{StaticResource Icon}" Text="&#xE7B8;" FontSize="15"/>
                                         </Button>
-                                        <TextBlock Text="{Binding Name}" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="3,0,0,0"/>
+                                        <StackPanel VerticalAlignment="Center" Margin="3,0,0,0">
+                                            <TextBlock Text="{Binding Name}" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock x:Name="PackFormat" Text="{Binding Format}" Style="{StaticResource Note}" FontSize="12"
+                                                       TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
+                                        </StackPanel>
                                     </DockPanel>
-                                    <TextBlock x:Name="PackStatus" Grid.Column="2" Style="{StaticResource Note}" Text="{Binding Status}" HorizontalAlignment="Center"/>
+                                    <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                        <TextBlock x:Name="PackStatus" Style="{StaticResource Note}" Text="{Binding Status}" HorizontalAlignment="Center"/>
+                                        <TextBlock x:Name="UpdateHint" Text="{Binding UpdateHint}" ToolTip="{Binding Advice}"
+                                                   FontSize="12" Foreground="{DynamicResource Warning}" FontWeight="SemiBold"
+                                                   Margin="0,2,0,0" HorizontalAlignment="Center"/>
+                                    </StackPanel>
                                     <TextBlock Grid.Column="3" Style="{StaticResource Stat}" Text="{Binding Quantity}" HorizontalAlignment="Right" Margin="0,0,10,0"/>
                                     <TextBlock Grid.Column="4" Style="{StaticResource Stat}" Text="{Binding Size}" HorizontalAlignment="Right" Margin="0,0,10,0"/>
                                     <TextBlock Grid.Column="5" x:Name="NoPriority" Text="—" Style="{StaticResource Note}" HorizontalAlignment="Center"/>
@@ -672,6 +681,10 @@
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding Valid}" Value="False">
                                         <Setter TargetName="PackStatus" Property="Foreground" Value="{DynamicResource Alert}"/>
+                                        <Setter TargetName="PackFormat" Property="Visibility" Value="Collapsed"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding UpdateHint}" Value="">
+                                        <Setter TargetName="UpdateHint" Property="Visibility" Value="Collapsed"/>
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding Legacy}" Value="True">
                                         <Setter TargetName="MigrateButton" Property="Visibility" Value="Visible"/>

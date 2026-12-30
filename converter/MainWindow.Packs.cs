@@ -12,14 +12,27 @@ public partial class MainWindow
     private sealed class PackRow(PackInfo pack, bool external) : INotifyPropertyChanged
     {
         internal PackInfo Pack => pack;
-        public string Name => pack.Name;
-        public string Hint => !Valid ? pack.FilePath + "\n" + pack.Error : external ?
-            pack.FilePath + "\n外部图包不在恢复原版的范围内。" : pack.FilePath;
+        public string Name => pack.Legacy ? Path.GetFileName(pack.Directory) : pack.Name;
+        public string Hint => !Valid ? pack.FilePath + "\n" + pack.Error :
+            pack.FilePath + "\n" + Format + (Advice.Length == 0 ? "" : "\n" + Advice) +
+            (external ? "\n外部图包不在恢复原版的范围内。" : "");
+        // BIN 记录的是格式代号，不能据此推断创建它的转换器补丁版本。
+        private readonly (string Version, string Hint, string Advice) format = pack switch
+        {
+            { Valid: false } => ("", "", ""),
+            { Legacy: true } => ("1.x", "可迁移", "点“迁移”另存为 2.1 单文件 BIN，原包保留。早期图包需保留原图和 XML。"),
+            { BinVersion: 2 } => ("2.0", "可升级", "可直接使用。追加或合并时，输出会升级为 2.1 格式，已有纹理保留原编码。"),
+            { BinVersion: 3 } => ("2.1", "", ""),
+            _ => throw new InvalidDataException("Unknown BIN format.")
+        };
+        public string Format => Valid ? $"{format.Version} 格式 · {pack.SingleCodec?.DisplayName() ?? "混合编码"}" : "";
+        public string UpdateHint => format.Hint;
+        public string Advice => format.Advice;
         public bool Legacy => pack.Legacy;
         public bool Valid => pack.Valid;
         public bool Active => Valid && pack.Enabled && !external;
         public string Status => !Valid ? "无法读取" : external ? pack.Enabled ? "外部图包" : "外部 · 停用" :
-            (Legacy ? "1.x · " : "") + (pack.Enabled ? "已启用" : "已停用");
+            pack.Enabled ? "已启用" : "已停用";
         public string Toggle => pack.Enabled ? "停用" : "启用";
         public string Quantity => Valid ? $"{pack.Count:N0}" : "—";
         public string Size => Valid ? MainWindow.Size(pack.Bytes) : "—";
@@ -331,10 +344,13 @@ public partial class MainWindow
     private async void VerifyPack(object sender, RoutedEventArgs e)
     {
         var pack = PickPack(sender);
+        var row = (PackRow)((Button)sender).DataContext;
         await Run("校验纹理包", async (token, progress) =>
         {
             var result = await Task.Run(() => PackManagement.Verify(pack, token, progress));
-            State("校验通过", pack.FilePath, $"{result.Count:N0} 张  ·  {Size(result.Bytes)}");
+            var format = row.UpdateHint.Length == 0 ? row.Format : $"{row.Format}  ·  {row.UpdateHint}";
+            State($"校验通过  ·  {format}", row.Advice.Length == 0 ? pack.FilePath : row.Advice + "\n" + pack.FilePath,
+                $"{result.Count:N0} 张  ·  {Size(result.Bytes)}");
         });
     }
 

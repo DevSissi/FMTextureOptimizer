@@ -93,7 +93,7 @@ internal static class Program
     {
         if (!list && !Directory.Exists(path))
         {
-            var header = BinFile.Inspect(path, token);
+            var (header, _) = BinFile.Inspect(path, token);
             Write(new
             {
                 Count = header.Images, Bytes = header.IndexOffset + header.IndexLength,

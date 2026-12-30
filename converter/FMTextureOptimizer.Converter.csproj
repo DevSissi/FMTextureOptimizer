@@ -14,7 +14,7 @@
     <DebugType>none</DebugType>
     <AssemblyName>FMTextureOptimizer.Converter</AssemblyName>
     <RootNamespace>FMTextureOptimizer.Converter</RootNamespace>
-    <Version>2.1.0</Version>
+    <Version>2.1.1</Version>
     <Product>FM Texture Optimizer</Product>
     <Description>FM Texture Optimizer · FM27 纹理优化器</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>

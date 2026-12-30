@@ -11,6 +11,7 @@ internal sealed class BinFile : IBinSource
 
     private readonly FileStream file;
     private readonly BinHeader header;
+    private readonly FrameCodec? singleCodec;
     private readonly BinMapping[] mappings;
     public string FilePath => file.Name;
     public IReadOnlyList<BinFrame> Frames { get; }
@@ -23,11 +24,11 @@ internal sealed class BinFile : IBinSource
     /// <summary>核对原件时仍校验全部映射，但不保留映射表，不能通过 Mappings 取回。</summary>
     internal static BinFile OpenForOriginals(string path, CancellationToken token) => Open(path, ReadMode.Originals, token);
 
-    /// <summary>校验完整索引，仅返回头部统计。</summary>
-    internal static BinHeader Inspect(string path, CancellationToken token)
+    /// <summary>校验索引时顺带汇总纹理格式，混合编码返回 null，无需保留帧表或解压图片。</summary>
+    internal static (BinHeader Header, FrameCodec? SingleCodec) Inspect(string path, CancellationToken token)
     {
         using var source = Open(path, ReadMode.Summary, token);
-        return source.header;
+        return (source.header, source.singleCodec);
     }
 
     /// <summary>校验完整索引和全部纹理。回读每一帧时只需保留帧表。</summary>
@@ -75,6 +76,8 @@ internal sealed class BinFile : IBinSource
                 throw new InvalidDataException("Invalid frame offset, length or mip count.");
             offset += frame.Length;
             if (frames != null) frames[i] = frame;
+            else if (i == 0) singleCodec = frame.Codec;
+            else if (singleCodec != frame.Codec) singleCodec = null;
         }
         if (offset != header.IndexOffset) throw new InvalidDataException("Unindexed texture data.");
         Frames = frames;

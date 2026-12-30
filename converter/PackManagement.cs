@@ -11,6 +11,8 @@ internal sealed class PackConflictException(string root) :
 internal sealed record PackInfo(string FilePath, bool Enabled, bool Legacy, int Count, string? Error,
     IReadOnlyList<PackPart> Parts)
 {
+    internal int? BinVersion { get; init; }
+    internal FrameCodec? SingleCodec { get; init; }
     internal string Name => Legacy ? Path.GetFileName(Directory) + " (1.x)" :
         Path.GetFileName(Enabled ? FilePath : Path.ChangeExtension(FilePath, null));
     internal string Directory => Legacy && Enabled ? FilePath : Path.GetDirectoryName(FilePath)!;
@@ -121,11 +123,13 @@ internal static partial class PackManagement
             if (!legacy)
             {
                 if (!IsBin(path)) throw new InvalidDataException("Expected a .bin or .bin.disabled file.");
-                var header = BinFile.Inspect(path, token);
-                return info with { Count = header.Images, Parts = [PackPart.Read(path)] };
+                var (header, codec) = BinFile.Inspect(path, token);
+                return info with { Count = header.Images, Parts = [PackPart.Read(path)],
+                    BinVersion = header.Version, SingleCodec = codec };
             }
             using var old = OpenLegacy(path, token);
-            return info with { Count = old.Images.Count, Parts = old.Files.Select(PackPart.Read).ToArray() };
+            return info with { Count = old.Images.Count, Parts = old.Files.Select(PackPart.Read).ToArray(),
+                SingleCodec = FrameCodec.Bc3Zstd };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or
             JsonException or FormatException or OverflowException or KeyNotFoundException or
