@@ -10,6 +10,8 @@ public partial class MainWindow
 {
     private List<UiFolder> roots = [];
     private string[] folders = [];
+    private OutputGroup[] outputGroups = [];
+    private readonly HashSet<string> expandedKeys = new(Paths), separateKeys = new(Paths);
     private long chosenBytes;
     private string[] paths = [];
     private bool expansionPending;
@@ -77,6 +79,9 @@ public partial class MainWindow
 
     private void ResetSource(bool preserve)
     {
+        expandedKeys.Clear();
+        separateKeys.Clear();
+        if (preserve) RememberTree();
         selection = null;
         roots = [];
         folders = [];
@@ -88,6 +93,8 @@ public partial class MainWindow
             names.Clear();
             singleNames.Remove(JobMode.Append);
             mergeOrder.Clear();
+            addedPacks.Clear();
+            migrationFile = null;
         }
         ChildrenButton.Visibility = CompactPath.Visibility = Visibility.Collapsed;
         Hint.Visibility = Visible(string.IsNullOrWhiteSpace(SourceFolder.Text));
@@ -97,6 +104,15 @@ public partial class MainWindow
         State("");
         UpdateFolders();
         ListPacks();
+    }
+
+    private void RememberTree()
+    {
+        foreach (var node in roots.SelectMany(root => root.DescendantsAndSelf()))
+        {
+            if (node.Expanded) expandedKeys.Add(node.Key);
+            if (node.Separate) separateKeys.Add(node.Key);
+        }
     }
 
     // 选中 graphics 的子树时保留原始相对路径。其他不相干的目录交给扫描器组合，不枚举共同上级或整块盘。
@@ -131,12 +147,13 @@ public partial class MainWindow
     {
         preserve &= selection != null;
         string[]? previous = preserve ? folders : null;
-        string previousOutput = OutputPath.Text;
+        ++pathRevision;
         string? target = preserve ? AppendTarget?.FilePath : null;
         active?.Cancel();
         using var current = new CancellationTokenSource();
         active = current;
         ResetSource(preserve);
+        var external = addedPacks.ToArray();
         try
         {
             if (string.IsNullOrWhiteSpace(SourceFolder.Text)) return;
@@ -148,9 +165,18 @@ public partial class MainWindow
             var progress = Updates(current);
             var (source, chosen) = await Task.Run(() => ReadSource(entries, current.Token, progress));
             current.Token.ThrowIfCancellationRequested();
-            string output = preserve ? previousOutput : DefaultDirectory(source);
-            var contents = await Task.Run(() => ReadPacks(source, output, current.Token));
-            current.Token.ThrowIfCancellationRequested();
+            // 读取大包的索引时玩家仍可修改输出位置，不能把旧路径和旧目录的清单写回窗口。
+            string output;
+            (PackInfo[] Installed, PackInfo[] Others) contents;
+            int revision;
+            do
+            {
+                revision = pathRevision;
+                output = manualOutput || preserve ? OutputDirectory : DefaultDirectory(source);
+                string directory = Path.IsPathFullyQualified(output) ? output : "";
+                contents = await Task.Run(() => ReadPacks(source, directory, current.Token, external));
+                current.Token.ThrowIfCancellationRequested();
+            } while (revision != pathRevision);
             paths = entries;
             updating = true;
             OutputPath.Text = output;
@@ -158,9 +184,10 @@ public partial class MainWindow
             updating = false;
             installed = contents.Installed;
             extras.AddRange(contents.Others);
-            managing |= source.Files.Count == 0 && (installed.Length > 0 || extras.Count > 0);
             BindSource(source, previous ?? chosen);
-            ListPacks(target);
+            if (!managing && source.Files.Count == 0 && (installed.Length > 0 || extras.Count > 0))
+                SwitchMode(JobMode.Merge);
+            else ListPacks(target);
             if (mode == JobMode.Append && AppendTarget != null && !Paths.Equals(target, AppendTarget.FilePath))
                 UseTarget(AppendTarget);
             State("");
@@ -178,7 +205,7 @@ public partial class MainWindow
 
     private string DefaultDirectory(Selection source)
     {
-        if (settings.Output.Length != 0) return settings.Output;
+        if (!automaticOutput && settings.Output.Length != 0) return settings.Output;
         string? root = source.VirtualRoot ? null : GraphicsFolder.FindRoot(source.Root);
         return root != null ? PackLayout.Current.At(root) :
             graphics != null ? PackLayout.Current.At(graphics) : source.Destination;
@@ -191,6 +218,8 @@ public partial class MainWindow
         RefreshPath();
         ChildrenButton.Visibility = Visible(source.Children.Length != 0);
         ChildrenButton.Content = $"下级图包 ({source.Children.Length:N0})";
+        // 行内删除后的重扫也会直接绑定新来源，不经过 ResetSource。
+        RememberTree();
         roots = UiFolder.Tree(source.Groups);
         if (chosen == null)
         {
@@ -200,15 +229,17 @@ public partial class MainWindow
         else
         {
             var choices = chosen.ToHashSet(Paths);
-            var parents = new HashSet<string>(Paths);
-            foreach (string key in chosen)
-                for (int i = key.IndexOf('/'); i >= 0; i = key.IndexOf('/', i + 1)) parents.Add(key[..i]);
             foreach (var folder in roots.SelectMany(node => node.DescendantsAndSelf()))
             {
-                if (choices.Contains(folder.Key) && folder.Checked != true) folder.Choose(true);
-                if (parents.Contains(folder.Key)) folder.Expanded = true;
+                // 子目录移走后，原来的“仅本层图片”会并回目录行。
+                if (folder.Checked != true && (choices.Contains(folder.Key) ||
+                    folder.Children.Count == 0 && choices.Contains(folder.Key + "/."))) folder.Choose(true);
+                folder.Expanded = expandedKeys.Contains(folder.Key);
+                folder.Separate = separateKeys.Contains(folder.Key);
             }
         }
+        expandedKeys.Clear();
+        separateKeys.Clear();
         DirectoryList.ItemsSource = roots;
         UpdateFolders();
     }
@@ -235,6 +266,51 @@ public partial class MainWindow
         e.Handled = true;
     }
 
+    private void PreviewFolder(object sender, RoutedPropertyChangedEventArgs<object> e)
+    {
+        if (e.NewValue is UiFolder { Enabled: true } node) PreviewSelection(node.Key);
+    }
+
+    private void OpenFolder(object sender, RoutedEventArgs e)
+    {
+        var button = (Button)sender;
+        button.Tag = SourceDirectory((UiFolder)button.DataContext);
+        Open(sender, e);
+    }
+
+    private string SourceDirectory(UiFolder node) =>
+        Path.GetFullPath(FolderPath(selection!, JobFolders.DirectoryOf(node.Key)));
+
+    private async void DeleteFolder(object sender, RoutedEventArgs e) =>
+        await DeleteScope([((UiFolder)((Button)sender).DataContext).Key]);
+
+    private void ToggleSeparate(object sender, RoutedEventArgs e)
+    {
+        var node = (UiFolder)((CheckBox)sender).DataContext;
+        node.Separate = !node.Separate;
+        UpdateGroups();
+    }
+
+    private void ToggleChildren(object sender, RoutedEventArgs e)
+    {
+        var node = (UiFolder)((CheckBox)sender).DataContext;
+        node.SplitChildren(node.ChildrenSeparate != true);
+        UpdateGroups();
+    }
+
+    private void UpdateGroups()
+    {
+        State("");
+        outputGroups = UiFolder.OutputGroups(roots);
+        OutputFields();
+    }
+
+    private void UpdateFolderTargets(Func<string, string> fileName)
+    {
+        foreach (var node in roots.SelectMany(root => root.DescendantsAndSelf()))
+            node.DisplayTarget(mode == JobMode.Separate, fileName);
+    }
+
     private void FolderMenuOpening(object sender, ContextMenuEventArgs e)
     {
         // 右键不一定改变 TreeView 的当前选中行，菜单始终操作实际触发它的目录。
@@ -247,30 +323,30 @@ public partial class MainWindow
         OnlyFolder.IsEnabled = node.Enabled;
         SplitChildren.IsEnabled = node.CanSplit && mode is JobMode.Separate or JobMode.New;
         DeselectFolder.IsEnabled = node.Checked != false;
-        OpenSourceFolder.Tag = Path.GetFullPath(FolderPath(selection, JobFolders.DirectoryOf(node.Key)));
+        OpenSourceFolder.Tag = SourceDirectory(node);
     }
 
     private void ChooseOnlyFolder(object sender, RoutedEventArgs e)
     {
-        var node = (UiFolder)((MenuItem)sender).DataContext;
-        foreach (var root in roots) root.Choose(false);
-        node.Choose(true);
+        var node = (UiFolder)((FrameworkElement)sender).DataContext;
+        node.ChooseOnly(roots);
         ChangedFolders(node.Key);
         if (mode == JobMode.New)
-            State("仅选择了当前目录", "分次转换时，请为每份 BIN 使用不同的文件名，或改用“按目录分别生成 BIN”。");
+            State("仅选择了当前目录", "分次转换时，请为每份 BIN 使用不同的文件名，或改用“按目录分包”。");
     }
 
     private void ChooseChildren(object sender, RoutedEventArgs e) => SplitFolder((UiFolder)((MenuItem)sender).DataContext);
 
     private void SplitFolder(UiFolder node)
     {
-        node.ChooseChildren();
+        node.SplitChildren(true);
+        node.Expanded = true;
         if (mode == JobMode.New)
         {
             UpdateFolders();
             SwitchMode(JobMode.Separate);
         }
-        else ChangedFolders(node.Key);
+        else UpdateGroups();
     }
 
     private void UncheckFolder(object sender, RoutedEventArgs e)
@@ -307,12 +383,12 @@ public partial class MainWindow
     {
         var chosen = roots.SelectMany(node => node.Selected()).ToArray();
         folders = chosen.Select(node => node.Key).ToArray();
+        outputGroups = UiFolder.OutputGroups(roots);
         chosenBytes = chosen.Sum(node => node.Bytes);
         SelectAll.IsChecked = UiFolder.Aggregate(roots);
-        ChoiceToolbar.Visibility = Visible(roots.Count > 0);
         SelectAll.IsEnabled = selection?.Files.Count > 0;
-        CountValue.Text = selection == null ? "" : $"已选 {chosen.Length:N0} 个目录  ·  {chosen.Sum(node => node.Count):N0} 张";
-        SizeValue.Text = selection == null ? "" : Size(chosenBytes);
+        CountValue.Text = selection == null ? "" : $"已选 {chosen.Sum(node => node.Count):N0} 张";
+        FooterTotal.Text = selection == null ? "未选择图片" : $"{CountValue.Text} · {Size(chosenBytes)}";
         ExpandButton.Visibility = Visible(roots.Any(node => node.Children.Count > 0));
         RefreshExpansion();
         FolderHint.Visibility = Visible(roots.Count == 0);

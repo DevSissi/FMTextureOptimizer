@@ -37,6 +37,7 @@ public partial class MainWindow
         MinWidth = Math.Min(MinWidth, SystemParameters.WorkArea.Width);
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         MaxHeight = SystemParameters.WorkArea.Height;
+        MinHeight = Math.Min(642, MaxHeight);
         Loaded += (_, _) => FitWorkArea();
         SizeChanged += (_, e) => { if (IsLoaded && e.HeightChanged) FitWorkArea(); };
         AddHandler(Button.ClickEvent, new RoutedEventHandler((_, e) =>
@@ -52,6 +53,32 @@ public partial class MainWindow
             }
         }), true);
     }
+
+    private ResourceDictionary? nightPalette;
+
+    private void ToggleTheme(object sender, RoutedEventArgs e)
+    {
+        var themes = Resources.MergedDictionaries;
+        bool dark = nightPalette == null;
+        if (dark)
+        {
+            nightPalette = new ResourceDictionary { Source = new Uri("/FMTextureOptimizer.Converter;component/Dark.xaml", UriKind.Relative) };
+            themes.Add(nightPalette);
+        }
+        else
+        {
+            themes.Remove(nightPalette!);
+            nightPalette = null;
+        }
+        ApplyWindowTheme(this);
+        ThemeGlyph.Text = dark ? "\uE706" : "\uE708";
+    }
+
+    // .NET 10 中动态切换原生标题栏和系统控件外观的 API 仍标记为试验性。
+#pragma warning disable WPF0001
+    internal void ApplyWindowTheme(Window window) =>
+        window.ThemeMode = nightPalette != null ? ThemeMode.Dark : ThemeMode.Light;
+#pragma warning restore WPF0001
 
     private void FitWorkArea()
     {

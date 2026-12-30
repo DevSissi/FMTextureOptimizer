@@ -6,39 +6,81 @@ namespace FMTextureOptimizer.Converter;
 
 public partial class PreviewWindow : Window
 {
-    internal PreviewWindow(Window owner, PhotoPair pair)
+    private readonly PhotoPair pair;
+    private int zoom = 1;
+
+    internal PreviewWindow(MainWindow owner, PhotoPair pair)
     {
+        this.pair = pair;
+        Resources.MergedDictionaries.Add(owner.Resources);
         InitializeComponent();
+        owner.ApplyWindowTheme(this);
         Owner = owner;
         Icon = owner.Icon;
-        Title = pair.LibraryOnly ? $"{pair.Path} · 原尺寸" : $"{pair.Path} · 原尺寸对照";
+        Title = pair.LibraryOnly ? "图包预览" : "原尺寸对照";
+        Info.Text = pair.Path;
+        Info.ToolTip = pair.Path;
+        int w = pair.Original.PixelWidth, h = pair.Original.PixelHeight;
+        Dimensions.Text = $"{w} × {h}";
+        string size = $"{pair.Bytes:N0} 字节";
         if (pair.LibraryOnly)
         {
-            RightTitle.Visibility = RightView.Visibility = Visibility.Collapsed;
-            LeftTitle.Text = "图包预览";
+            RightTitle.Visibility = RightPane.Visibility = Visibility.Collapsed;
+            LeftTitle.Text = "图包中的第一张图片 · BC3";
             Grid.SetColumnSpan(LeftTitle, 3);
-            Grid.SetColumnSpan(LeftView, 3);
+            Grid.SetColumnSpan(LeftPane, 3);
+            Width = 580;
+            Hint.Text = $"压缩帧大小 {size}";
         }
-        MaxHeight = SystemParameters.WorkArea.Height * 0.9;
-        MaxWidth = SystemParameters.WorkArea.Width * 0.95;
-        int w = pair.Original.PixelWidth, h = pair.Original.PixelHeight;
-        void FitPixels(DpiScale dpi)
+        else
         {
-            Before.Width = After.Width = w / dpi.DpiScaleX;
-            Before.Height = After.Height = h / dpi.DpiScaleY;
+            After.Source = pair.Converted;
+            Hint.Text = $"两侧同步缩放和滚动。转换后压缩帧大小 {size}。";
+            if (w != pair.PackedWidth || h != pair.PackedHeight)
+                Hint.Text += $"纹理已补齐到 {pair.PackedWidth} × {pair.PackedHeight}，这里仅对照原图区域。";
         }
-        FitPixels(VisualTreeHelper.GetDpi(owner));
-        DpiChanged += (_, e) => FitPixels(e.NewDpi);
+        Height = Math.Min(Height, SystemParameters.WorkArea.Height * .9);
+        Width = Math.Min(Width, SystemParameters.WorkArea.Width * .95);
         Before.Source = pair.Original;
-        After.Source = pair.Converted;
-        Info.Text = $"{w} × {h} 像素    转换后大小 {pair.Bytes:N0} 字节";
+        Loaded += (_, _) => SetScale(VisualTreeHelper.GetDpi(this), center: true);
+        DpiChanged += (_, e) => SetScale(e.NewDpi);
+    }
+
+    private void ChangeZoom(object sender, RoutedEventArgs e)
+    {
+        zoom = sender == Zoom100 ? 1 : 2;
+        SetScale(VisualTreeHelper.GetDpi(this));
+    }
+
+    private void SetScale(DpiScale dpi, bool center = false)
+    {
+        // 缩放前记录视口中心在原图上的相对位置。100% 对应屏幕物理像素，不受系统缩放影响。
+        double x = center || LeftView.ScrollableWidth == 0 ? .5 :
+            (LeftView.HorizontalOffset + LeftView.ViewportWidth / 2) / LeftView.ExtentWidth;
+        double y = center || LeftView.ScrollableHeight == 0 ? .5 :
+            (LeftView.VerticalOffset + LeftView.ViewportHeight / 2) / LeftView.ExtentHeight;
+        Before.Width = After.Width = pair.Original.PixelWidth * zoom / dpi.DpiScaleX;
+        Before.Height = After.Height = pair.Original.PixelHeight * zoom / dpi.DpiScaleY;
+        Mark(Zoom100, zoom == 1);
+        Mark(Zoom200, zoom == 2);
+        UpdateLayout();
+        LeftView.ScrollToHorizontalOffset(LeftView.ExtentWidth * x - LeftView.ViewportWidth / 2);
+        LeftView.ScrollToVerticalOffset(LeftView.ExtentHeight * y - LeftView.ViewportHeight / 2);
+
+        static void Mark(Button button, bool selected)
+        {
+            button.SetResourceReference(BackgroundProperty, selected ? "Selected" : "Surface");
+            button.SetResourceReference(BorderBrushProperty, selected ? "Accent" : "Edge");
+        }
     }
 
     private void SyncScroll(object sender, ScrollChangedEventArgs e)
     {
-        if (!IsLoaded || (e.HorizontalChange == 0 && e.VerticalChange == 0)) return;
+        if (!IsLoaded || pair.LibraryOnly) return;
         var other = sender == LeftView ? RightView : LeftView;
-        if (e.HorizontalChange != 0) other.ScrollToHorizontalOffset(e.HorizontalOffset);
-        if (e.VerticalChange != 0) other.ScrollToVerticalOffset(e.VerticalOffset);
+        if (e.HorizontalChange != 0 && e.HorizontalOffset != other.HorizontalOffset)
+            other.ScrollToHorizontalOffset(e.HorizontalOffset);
+        if (e.VerticalChange != 0 && e.VerticalOffset != other.VerticalOffset)
+            other.ScrollToVerticalOffset(e.VerticalOffset);
     }
 }

@@ -2,372 +2,678 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     Title="FM Texture Optimizer · FM27 纹理优化器" WindowStartupLocation="CenterScreen"
-    Width="756" MinWidth="660" SizeToContent="Height" ResizeMode="CanMinimize" ThemeMode="Light"
-    FontFamily="Microsoft YaHei UI, Segoe UI" FontSize="14" Foreground="#1C1D1E"
+    Width="950" MinWidth="735" SizeToContent="Height" ResizeMode="CanResize" ThemeMode="Light"
+    FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="13" Foreground="{DynamicResource Ink}" Background="{DynamicResource Surface}"
     UseLayoutRounding="True" TextOptions.TextFormattingMode="Display"
     AllowDrop="True" PreviewDragOver="OnDragOver" PreviewDrop="OnDrop" DragLeave="OnDragLeave"
     Closing="OnClosing" PreviewKeyDown="Hotkey">
     <Window.Resources>
-        <SolidColorBrush x:Key="Ink" Color="#1C1D1E"/>
-        <SolidColorBrush x:Key="Alert" Color="#B62B23"/>
-        <SolidColorBrush x:Key="Secondary" Color="#54575C"/>
-        <SolidColorBrush x:Key="Accent" Color="#0067B8"/>
-        <Style x:Key="Note" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="{StaticResource Secondary}"/>
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-        </Style>
-        <Style x:Key="Action" TargetType="Button">
-            <Setter Property="MinHeight" Value="34"/>
-            <Setter Property="Padding" Value="14,4"/>
-            <Setter Property="Background" Value="#FAFFFFFF"/>
-            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-            <Setter Property="BorderBrush" Value="#21000000"/>
-            <Setter Property="BorderThickness" Value="1"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Grid x:Name="Face" RenderTransformOrigin=".5,.5">
-                            <Grid.RenderTransform><ScaleTransform/></Grid.RenderTransform>
-                            <Border Margin="0,1,0,0" Background="#1F000000" CornerRadius="6"/>
-                            <Border Margin="0,0,0,1" Background="{TemplateBinding Background}" CornerRadius="6" BorderThickness="{TemplateBinding BorderThickness}"
-                                    BorderBrush="{TemplateBinding BorderBrush}">
-                                <Grid>
-                                    <Border x:Name="Wash" CornerRadius="5" Background="#16000000" Opacity="0"/>
-                                    <ContentPresenter Margin="{TemplateBinding Padding}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                                </Grid>
-                            </Border>
-                            <Border x:Name="Focus" BorderBrush="#232323" BorderThickness="2" CornerRadius="7" Opacity="0"/>
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Wash" Property="Opacity" Value=".65"/></Trigger>
-                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Wash" Property="Opacity" Value="1"/></Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="Opacity" Value="1"/></Trigger>
-                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Face" Property="Opacity" Value=".45"/></Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Action}">
-            <Setter Property="Background" Value="{StaticResource Accent}"/>
-            <Setter Property="Foreground" Value="#FFFFFF"/>
-            <Setter Property="MinWidth" Value="108"/>
-        </Style>
-        <Style x:Key="Link" TargetType="Button" BasedOn="{StaticResource Action}">
-            <Setter Property="MinHeight" Value="21"/>
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="Padding" Value="2,0"/>
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="#005DA6"/>
-            <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border Background="Transparent" Padding="{TemplateBinding Padding}">
-                            <TextBlock x:Name="Caption" Text="{TemplateBinding Content}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Caption" Property="TextDecorations" Value="Underline"/></Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Caption" Property="TextDecorations" Value="Underline"/></Trigger>
-                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Caption" Property="Opacity" Value=".55"/></Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="Check" TargetType="CheckBox">
-            <Setter Property="Height" Value="28"/>
-            <Setter Property="Margin" Value="0,0,0,0"/>
-            <Setter Property="FontSize" Value="13.5"/>
-            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="CheckBox">
-                        <Grid Background="Transparent">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="17"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                            <Border x:Name="Box" BorderThickness="1" CornerRadius="4" BorderBrush="#80858A"
-                                    Width="17" Height="17" Background="#FBFCFD" VerticalAlignment="Center">
-                                <Path x:Name="Tick" Stroke="White" Visibility="Hidden" Data="M3.2,7.7 L6.2,10.9 12.1,4.5"
-                                      StrokeThickness="1.7" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
-                            </Border>
-                            <ContentPresenter Grid.Column="1" Margin="7,0,0,0" VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="#EAEFF3"/>
-                            </Trigger>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Box" Property="Background" Value="{StaticResource Accent}"/>
-                                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
-                                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
-                            </Trigger>
-                            <Trigger Property="IsChecked" Value="{x:Null}">
-                                <Setter TargetName="Box" Property="Background" Value="{StaticResource Accent}"/>
-                                <Setter TargetName="Box" Property="BorderBrush" Value="{StaticResource Accent}"/>
-                                <Setter TargetName="Tick" Property="Data" Value="M4,7.5 L11,7.5"/>
-                                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
-                            </Trigger>
-                            <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Foreground" Value="#7D8388"/>
-                                <Setter TargetName="Box" Property="Background" Value="#E8EAED"/>
-                                <Setter TargetName="Box" Property="BorderBrush" Value="#C8CDD0"/>
-                                <Setter TargetName="Tick" Property="Stroke" Value="#8D9397"/>
-                            </Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="Box" Property="BorderBrush" Value="#202020"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="Input" TargetType="TextBox">
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-            <Setter Property="Padding" Value="8,3"/>
-            <Setter Property="MinHeight" Value="32"/>
-            <Setter Property="CaretBrush" Value="{StaticResource Accent}"/>
-        </Style>
-        <Style x:Key="Stat" TargetType="TextBlock" BasedOn="{StaticResource Note}">
-            <Setter Property="TextAlignment" Value="Right"/>
-            <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
-        </Style>
-        <Style x:Key="TreeItem" TargetType="TreeViewItem">
-            <Setter Property="IsExpanded" Value="{Binding Expanded, Mode=TwoWay}"/>
-            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="TreeViewItem">
-                        <StackPanel>
-                            <Grid x:Name="Row" Background="Transparent">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="24"/>
-                                    <ColumnDefinition Width="*"/>
-                                </Grid.ColumnDefinitions>
-                                <ToggleButton x:Name="Arrow" Focusable="False" MinWidth="0" MinHeight="0" Width="23" Height="26" Padding="0"
-                                              IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}}">
-                                    <ToggleButton.Template>
-                                        <ControlTemplate TargetType="ToggleButton">
-                                            <Border Background="Transparent">
-                                                <Path x:Name="Chevron" Data="M1,1 L5,5 L1,9" Stretch="None" Stroke="#43474D"
-                                                      StrokeThickness="1.4" StrokeLineJoin="Round" RenderTransformOrigin=".5,.5"
-                                                      VerticalAlignment="Center" HorizontalAlignment="Center"/>
-                                            </Border>
-                                            <ControlTemplate.Triggers>
-                                                <Trigger Property="IsChecked" Value="True">
-                                                    <Setter TargetName="Chevron" Property="RenderTransform">
-                                                        <Setter.Value><RotateTransform Angle="90"/></Setter.Value>
-                                                    </Setter>
-                                                </Trigger>
-                                            </ControlTemplate.Triggers>
-                                        </ControlTemplate>
-                                    </ToggleButton.Template>
-                                </ToggleButton>
-                                <ContentPresenter x:Name="PART_Header" Grid.Column="1" ContentSource="Header" />
-                            </Grid>
-                            <ItemsPresenter x:Name="Children" Margin="19,0,0,0"/>
-                        </StackPanel>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="HasItems" Value="False"><Setter TargetName="Arrow" Property="Visibility" Value="Hidden"/></Trigger>
-                            <Trigger Property="IsExpanded" Value="False"><Setter TargetName="Children" Property="Visibility" Value="Collapsed"/></Trigger>
-                            <Trigger SourceName="Row" Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="#F1F5F9"/></Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Row" Property="Background" Value="#E0EFFA"/></Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Theme.xaml"/>
+            </ResourceDictionary.MergedDictionaries>
+        </ResourceDictionary>
     </Window.Resources>
-    <Grid x:Name="Surface" Background="#E8F8F9FB">
-        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-        <StackPanel x:Name="Body" Margin="20,12,20,10">
-            <DockPanel LastChildFill="False">
-                <TextBlock Text="图包文件夹" VerticalAlignment="Center"/>
-                <Button x:Name="SettingsButton" Content="设置" Style="{StaticResource Link}" DockPanel.Dock="Right" Click="Settings"/>
-                <Button x:Name="ManageButton" Content="管理图包" Style="{StaticResource Link}" DockPanel.Dock="Right" Margin="0,0,16,0" Click="Manage"/>
-                <Button x:Name="ChildrenButton" Click="ShowChildren" Visibility="Collapsed" DockPanel.Dock="Right"
-                        Style="{StaticResource Link}" Margin="0,0,16,0"/>
-                <Button x:Name="RefreshButton" Content="重新扫描" Style="{StaticResource Link}" Margin="12,0,0,0"
-                        Click="Rescan" ToolTip="重新扫描当前目录  F5"/>
-            </DockPanel>
-            <DockPanel Margin="0,5,0,0">
-                <Button x:Name="BrowseButton" AutomationProperties.AutomationId="BrowseButton" DockPanel.Dock="Right" Width="88"
-                        Style="{StaticResource Action}" Content="浏览…" ToolTip="可选择多个文件夹  Ctrl+O" Margin="9,0,0,0" Click="Browse"/>
-                <Grid MinHeight="34">
-                    <TextBox x:Name="SourceFolder" Style="{StaticResource Input}" AutomationProperties.AutomationId="SourceFolder"
-                             AutomationProperties.Name="图包文件夹路径" FontSize="14"
-                             TextChanged="OnSourceChanged" KeyDown="OnPathKey" GotKeyboardFocus="PathFocus" LostKeyboardFocus="PathFocus"/>
-                    <TextBlock x:Name="Hint" Margin="11,0" IsHitTestVisible="False" Style="{StaticResource Note}" Text="粘贴路径，或拖入一个或多个图包文件夹"/>
-                    <Border x:Name="CompactPath" Margin="1,1,1,2" IsHitTestVisible="False" Visibility="Collapsed" Background="White" CornerRadius="4">
-                        <TextBlock x:Name="ShortPath" Margin="9,0" VerticalAlignment="Center" SizeChanged="PathResized" TextTrimming="CharacterEllipsis"/>
-                    </Border>
-                </Grid>
-            </DockPanel>
-            <DockPanel x:Name="ModeRow" Margin="0,11,0,0">
-                <TextBlock Text="输出方式" VerticalAlignment="Center" Margin="0,0,14,0"/>
-                <ComboBox x:Name="ModeBox" MinWidth="198" SelectionChanged="ModeChanged" AutomationProperties.Name="输出方式"
-                          VerticalContentAlignment="Center">
-                    <ComboBoxItem Content="按目录分别生成 BIN" Tag="Separate"/>
-                    <ComboBoxItem Content="合成一个新 BIN" Tag="New"/>
-                    <ComboBoxItem Content="合并到已有 BIN" Tag="Append"/>
-                    <ComboBoxItem Content="合并多个 BIN" Tag="Merge"/>
-                    <ComboBoxItem Content="迁移 1.x 图包" Tag="Migrate"/>
-                </ComboBox>
-                <TextBlock x:Name="ModeHint" Style="{StaticResource Note}" Margin="14,0,0,0" TextWrapping="Wrap"/>
-            </DockPanel>
-            <StackPanel x:Name="Choices" Margin="0,9,0,0">
-                <DockPanel x:Name="ChoiceToolbar" LastChildFill="False" Margin="0,0,0,4" Visibility="Collapsed">
-                    <CheckBox x:Name="SelectAll" AutomationProperties.AutomationId="SelectAll" Style="{StaticResource Check}"
-                              Content="全选" IsEnabled="False" Click="SelectFolders"/>
-                    <Button x:Name="ExpandButton" Click="ExpandFolders" Style="{StaticResource Link}" Margin="13,0,0,0" Content="展开全部"/>
-                    <TextBlock x:Name="SizeValue" DockPanel.Dock="Right" Margin="8,0,0,0" Style="{StaticResource Stat}"/>
-                    <TextBlock x:Name="CountValue" DockPanel.Dock="Right" VerticalAlignment="Center"/>
+    <Grid x:Name="Surface" Background="{DynamicResource Surface}">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid x:Name="Body">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="61"/>
+                <RowDefinition Height="107"/>
+                <RowDefinition Height="*"/>
+            </Grid.RowDefinitions>
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="21,0">
+                <DockPanel LastChildFill="False">
+                    <Viewbox Width="30" Height="30" Margin="0,0,10,0">
+                        <Canvas Width="30" Height="30">
+                            <Path Fill="#4999EB" Data="M0,8 L15,1 30,8 15,15 Z M8,8 L15,11 22,8 15,5 Z"/>
+                            <Path Fill="#2E7DDC" Data="M0,13 L15,20 30,13 V16 L15,23 0,16 Z"/>
+                            <Path Fill="#1356A9" Data="M0,20 L15,27 30,20 V23 L15,30 0,23 Z"/>
+                        </Canvas>
+                    </Viewbox>
+                    <TextBlock VerticalAlignment="Center" FontSize="18" FontWeight="SemiBold" Text="FM Texture Optimizer"/>
+                    <TextBlock x:Name="VersionLabel" Margin="10,1,30,0" Style="{StaticResource Note}" FontSize="12"/>
+                    <RadioButton x:Name="ConvertTab" Click="Manage" GroupName="Page" Style="{StaticResource Tab}" Content="纹理转换" IsChecked="True"/>
+                    <RadioButton x:Name="ManageButton" Click="Manage" GroupName="Page" Style="{StaticResource Tab}">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="管理图包"/>
+                            <TextBlock x:Name="PackCount" FontSize="12" FontWeight="Normal" Foreground="{DynamicResource Secondary}" Margin="9,1,0,0"/>
+                        </StackPanel>
+                    </RadioButton>
+                    <Button DockPanel.Dock="Right" x:Name="SettingsButton" Style="{StaticResource IconButton}"
+                            Click="Settings" AutomationProperties.Name="设置" Width="32" Height="32" ToolTip="设置">
+                        <TextBlock Style="{StaticResource Icon}" Text="&#xE713;"/>
+                    </Button>
+                    <Button DockPanel.Dock="Right" x:Name="ThemeButton" Style="{StaticResource IconButton}"
+                            Click="ToggleTheme" AutomationProperties.Name="切换外观" Width="32" Height="32" ToolTip="切换浅色或深色外观">
+                        <TextBlock x:Name="ThemeGlyph" Style="{StaticResource Icon}" Text="&#xE708;"/>
+                    </Button>
                 </DockPanel>
-                <Border Background="White" BorderBrush="#22000000" BorderThickness="1" CornerRadius="5" Padding="3,2,6,2">
-                    <Grid>
-                        <TreeView x:Name="DirectoryList" AutomationProperties.AutomationId="DirectoryList" BorderThickness="0"
-                                  Background="Transparent" Padding="0" MaxHeight="190" MinHeight="62" ItemContainerStyle="{StaticResource TreeItem}"
-                                  ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Auto"
-                                  PreviewKeyDown="TreeKey" TreeViewItem.Expanded="ExpansionChanged" TreeViewItem.Collapsed="ExpansionChanged"
-                                  ContextMenuOpening="FolderMenuOpening">
-                            <TreeView.ContextMenu>
-                                <ContextMenu>
-                                    <MenuItem x:Name="OnlyFolder" Header="仅选择此目录" Click="ChooseOnlyFolder"/>
-                                    <MenuItem x:Name="SplitChildren" Header="分别选择下一级目录" Click="ChooseChildren"/>
-                                    <MenuItem x:Name="DeselectFolder" Header="取消选择此目录" Click="UncheckFolder"/>
-                                    <Separator/>
-                                    <MenuItem x:Name="OpenSourceFolder" Header="打开所在文件夹" Click="Open"/>
-                                </ContextMenu>
-                            </TreeView.ContextMenu>
-                            <TreeView.ItemTemplate>
-                                <HierarchicalDataTemplate ItemsSource="{Binding Children}" ItemContainerStyle="{StaticResource TreeItem}">
-                                    <Grid ToolTip="{Binding Hint}" Margin="0,0,12,0">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/><ColumnDefinition Width="92"/><ColumnDefinition Width="108"/>
-                                        </Grid.ColumnDefinitions>
-                                        <CheckBox Style="{StaticResource Check}" AutomationProperties.AutomationId="{Binding Id}"
-                                                  AutomationProperties.Name="{Binding Label}" IsEnabled="{Binding Enabled}"
-                                                  IsChecked="{Binding Checked, Mode=OneWay}" Click="SelectFolder">
-                                            <TextBlock Text="{Binding Label}" TextTrimming="CharacterEllipsis"/>
-                                        </CheckBox>
-                                        <TextBlock Grid.Column="1" Style="{StaticResource Stat}" Text="{Binding Quantity}"/>
-                                        <TextBlock Grid.Column="2" Style="{StaticResource Stat}" Text="{Binding Size}"/>
-                                    </Grid>
-                                </HierarchicalDataTemplate>
-                            </TreeView.ItemTemplate>
-                        </TreeView>
-                        <TextBlock x:Name="FolderHint" HorizontalAlignment="Center" Style="{StaticResource Note}" Text="支持 PNG、JPEG 和静态 WebP。转换前请退出 FM27。"/>
-                    </Grid>
-                </Border>
-            </StackPanel>
-            <StackPanel x:Name="LibraryPane" Visibility="Collapsed" Margin="0,10,0,0">
-                <DockPanel Margin="0,0,0,5">
-                    <Button x:Name="AddPacksButton" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="添加 BIN…" Click="AddPacks"/>
-                    <StackPanel x:Name="OrderTools" Orientation="Horizontal" DockPanel.Dock="Right" Margin="0,0,14,0">
-                        <Button x:Name="UpButton" Click="MovePack" Style="{StaticResource Link}" Content="上移" Margin="0,0,12,0"/>
-                        <Button x:Name="DownButton" Click="MovePack" Style="{StaticResource Link}" Content="下移"/>
-                    </StackPanel>
-                    <TextBlock x:Name="PackHeading" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                </DockPanel>
+            </Border>
+            <Border Grid.Row="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="21,10">
                 <Grid>
-                    <ListBox x:Name="PackList" SelectionChanged="PackSelected" HorizontalContentAlignment="Stretch"
-                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" MaxHeight="188" MinHeight="70" AutomationProperties.Name="图包列表">
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <Grid ToolTip="{Binding Hint}" MinHeight="28">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="80"/>
-                                        <ColumnDefinition Width="86"/><ColumnDefinition Width="105"/>
-                                    </Grid.ColumnDefinitions>
-                                    <CheckBox Style="{StaticResource Check}" Visibility="{Binding CheckVisibility}" Margin="0,0,6,0"
-                                              AutomationProperties.Name="{Binding Name}" Click="CheckPack" IsChecked="{Binding Included, Mode=TwoWay}"
-                                              IsEnabled="{Binding CanMerge}"/>
-                                    <TextBlock Grid.Column="1" Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                    <TextBlock Grid.Column="2" Style="{StaticResource Note}" Text="{Binding Status}"/>
-                                    <TextBlock Grid.Column="3" Style="{StaticResource Stat}" Text="{Binding Quantity}"/>
-                                    <TextBlock Grid.Column="4" Style="{StaticResource Stat}" Text="{Binding Size}"/>
-                                </Grid>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
-                    <TextBlock x:Name="PackHint" HorizontalAlignment="Center" Style="{StaticResource Note}" Text="没有找到纹理包"/>
-                </Grid>
-                <DockPanel x:Name="ManagementTools" LastChildFill="False" Margin="0,8,0,0">
-                    <Button x:Name="VerifyButton" Style="{StaticResource Action}" Content="校验" Click="VerifyPack"/>
-                    <Button x:Name="ToggleButton" Style="{StaticResource Action}" Margin="8,0,0,0" Content="停用" Click="TogglePack"/>
-                    <Button x:Name="RemoveButton" Style="{StaticResource Action}" Margin="8,0,0,0" Content="移出…" Click="RemovePack"/>
-                    <Button x:Name="CombineButton" DockPanel.Dock="Right" Style="{StaticResource Action}" Content="合并多个 BIN…" Click="CombinePacks"/>
-                </DockPanel>
-            </StackPanel>
-            <Border x:Name="Summary" BorderThickness="0,1,0,0" BorderBrush="#20000000" Margin="0,12,0,0" Padding="0,12,0,0">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="222"/><ColumnDefinition Width="21"/><ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <Grid x:Name="PreviewPanel" Visibility="Collapsed" VerticalAlignment="Center">
-                        <Grid.RowDefinitions><RowDefinition Height="106"/><RowDefinition Height="23"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="106"/><ColumnDefinition Width="10"/><ColumnDefinition Width="106"/></Grid.ColumnDefinitions>
-                        <Image x:Name="Before" RenderOptions.BitmapScalingMode="HighQuality" Cursor="Hand" MouseLeftButtonUp="Compare"/>
-                        <Image x:Name="After" Grid.Column="2" RenderOptions.BitmapScalingMode="HighQuality" Cursor="Hand" MouseLeftButtonUp="Compare"/>
-                        <TextBlock x:Name="LeftLabel" Style="{StaticResource Note}" Grid.Row="1" Text="原图" HorizontalAlignment="Center"/>
-                        <TextBlock x:Name="RightLabel" Style="{StaticResource Note}" Grid.Row="1" Grid.Column="2" Text="转换后" HorizontalAlignment="Center"/>
-                        <Button x:Name="CompareButton" AutomationProperties.AutomationId="CompareButton" Style="{StaticResource Link}"
-                                Grid.Row="2" Grid.ColumnSpan="3" HorizontalAlignment="Center" Content="查看原尺寸对照" Click="Compare"/>
-                    </Grid>
-                    <TextBlock x:Name="EmptyText" Margin="8" Style="{StaticResource Note}" TextWrapping="Wrap" TextAlignment="Center"
-                               HorizontalAlignment="Center" Text="选择文件夹后预览转换效果"/>
-                    <StackPanel x:Name="OutputPanel" Grid.Column="2" VerticalAlignment="Center">
-                        <DockPanel x:Name="AppendRow" Visibility="Collapsed" Margin="0,0,0,7">
-                            <TextBlock Style="{StaticResource Note}" Width="67" Text="目标 BIN"/>
-                            <Button x:Name="ChoosePackButton" Click="AddPacks" Style="{StaticResource Action}" DockPanel.Dock="Right"
-                                    Width="73" Margin="7,0,0,0" Content="另选…"/>
-                            <ComboBox x:Name="AppendBox" DisplayMemberPath="Name" AutomationProperties.Name="目标 BIN"
-                                      SelectionChanged="AppendChanged" VerticalContentAlignment="Center"/>
-                        </DockPanel>
-                        <DockPanel Margin="0,0,0,7">
-                            <TextBlock Style="{StaticResource Note}" Text="文件名" Width="67"/>
-                            <Grid>
-                                <TextBox x:Name="NameBox" Style="{StaticResource Input}" AutomationProperties.Name="BIN 文件名" TextChanged="NameChanged"/>
-                                <DockPanel x:Name="NamesRow" Visibility="Collapsed">
-                                    <Button x:Name="EditNamesButton" Content="编辑文件名…" Click="EditNames" DockPanel.Dock="Right"
-                                            Style="{StaticResource Action}" Margin="7,0,0,0"/>
-                                    <TextBlock x:Name="NamesSummary" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                                </DockPanel>
-                            </Grid>
-                        </DockPanel>
+                    <Grid.RowDefinitions><RowDefinition/><RowDefinition/></Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="71"/><ColumnDefinition/><ColumnDefinition Width="86"/></Grid.ColumnDefinitions>
+                    <TextBlock Grid.Row="0" Text="图包目录" Style="{StaticResource Note}"/>
+                    <Border Grid.Row="0" Grid.Column="1" BorderBrush="{DynamicResource Edge}" BorderThickness="1"
+                            Background="{DynamicResource Surface}" CornerRadius="5" Height="34">
                         <DockPanel>
-                            <TextBlock Style="{StaticResource Note}" Width="67" Text="输出位置"/>
-                            <Button x:Name="OutputBrowse" DockPanel.Dock="Right" Content="浏览…" Style="{StaticResource Action}" Width="73"
-                                    Margin="7,0,0,0" Click="ChooseOutput"/>
+                            <Image Source="{StaticResource FolderIcon}" Width="18" Margin="10,0,8,0"/>
+                            <Button DockPanel.Dock="Right" x:Name="RefreshButton" Click="Rescan" Style="{StaticResource IconButton}"
+                                    Width="34" ToolTip="重新扫描当前目录  F5" AutomationProperties.Name="重新扫描">
+                                <TextBlock Style="{StaticResource Icon}" Text="&#xE72C;" FontSize="13"/>
+                            </Button>
                             <Grid>
-                                <TextBox x:Name="OutputPath" Style="{StaticResource Input}" AutomationProperties.Name="输出位置"
-                                         TextChanged="OutputChanged" GotKeyboardFocus="PathFocus" LostKeyboardFocus="PathFocus"/>
-                                <Border x:Name="CompactOutput" Margin="1,1,1,2" IsHitTestVisible="False" Visibility="Collapsed" Background="White" CornerRadius="4">
-                                    <TextBlock x:Name="ShortOutput" Margin="8,0" VerticalAlignment="Center" SizeChanged="PathResized"/>
+                                <TextBox x:Name="SourceFolder" Style="{StaticResource Input}" BorderThickness="0" Padding="1,0"
+                                         AutomationProperties.AutomationId="SourceFolder" AutomationProperties.Name="图包文件夹路径"
+                                         TextChanged="OnSourceChanged" KeyDown="OnPathKey" GotKeyboardFocus="PathFocus" LostKeyboardFocus="PathFocus"/>
+                                <TextBlock x:Name="Hint" Margin="2,0" IsHitTestVisible="False" Style="{StaticResource Note}"
+                                           TextTrimming="CharacterEllipsis" Text="粘贴路径，或拖入一个或多个图包文件夹"/>
+                                <Border x:Name="CompactPath" IsHitTestVisible="False" Visibility="Collapsed" Background="{DynamicResource Surface}">
+                                    <TextBlock x:Name="ShortPath" Margin="2,0" VerticalAlignment="Center" SizeChanged="PathResized" TextTrimming="CharacterEllipsis"/>
                                 </Border>
                             </Grid>
                         </DockPanel>
-                        <DockPanel Margin="0,6,0,0">
-                            <Button x:Name="PlanButton" Content="查看输出清单" Click="ViewPlan" DockPanel.Dock="Right" Style="{StaticResource Link}" Margin="6,0,0,0"/>
-                            <TextBlock x:Name="OutputSummary" Style="{StaticResource Note}" TextTrimming="CharacterEllipsis"/>
+                    </Border>
+                    <Button Grid.Row="0" Grid.Column="2" x:Name="BrowseButton" AutomationProperties.AutomationId="BrowseButton" Content="浏览…"
+                            Style="{StaticResource Action}" Click="Browse" Margin="10,0,0,0" Height="34" VerticalAlignment="Center" ToolTip="可选择多个文件夹  Ctrl+O"/>
+                    <TextBlock Grid.Row="1" Text="输出位置" Style="{StaticResource Note}"/>
+                    <Border Grid.Row="1" Grid.Column="1" BorderBrush="{DynamicResource Edge}" BorderThickness="1"
+                            Background="{DynamicResource Surface}" CornerRadius="5" Height="34">
+                        <DockPanel>
+                            <Image Source="{StaticResource FolderIcon}" Width="18" Margin="10,0,8,0"/>
+                            <Button DockPanel.Dock="Right" x:Name="AutoOutput" Content="自动" Click="AutomaticOutput"
+                                    FontSize="12" Style="{StaticResource Link}" Margin="7,0,10,0" ToolTip="恢复自动选择输出位置"/>
+                            <Grid>
+                                <TextBox x:Name="OutputPath" Style="{StaticResource Input}" BorderThickness="0" Padding="1,0"
+                                         AutomationProperties.AutomationId="OutputPath" AutomationProperties.Name="输出位置"
+                                         TextChanged="OutputChanged" GotKeyboardFocus="PathFocus" LostKeyboardFocus="PathFocus"/>
+                                <Border x:Name="CompactOutput" IsHitTestVisible="False" Visibility="Collapsed" Background="{DynamicResource Surface}">
+                                    <TextBlock x:Name="ShortOutput" Margin="2,0" VerticalAlignment="Center" SizeChanged="PathResized" TextTrimming="CharacterEllipsis"/>
+                                </Border>
+                            </Grid>
                         </DockPanel>
-                        <TextBlock x:Name="Estimate" Style="{StaticResource Note}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                    </StackPanel>
-                    <StackPanel x:Name="PackDetails" Grid.Column="2" VerticalAlignment="Center" Visibility="Collapsed">
-                        <TextBlock x:Name="PackName" FontWeight="DemiBold" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="PackLocation" Margin="0,6,0,0" Style="{StaticResource Note}" TextWrapping="Wrap"
-                                   MaxHeight="61" TextTrimming="CharacterEllipsis"/>
-                        <TextBlock x:Name="PackDescription" Margin="0,7,0,0" Style="{StaticResource Note}" TextWrapping="Wrap"
-                                   MaxHeight="64" TextTrimming="CharacterEllipsis"/>
-                    </StackPanel>
+                    </Border>
+                    <Button Grid.Row="1" Grid.Column="2" x:Name="OutputBrowse" Content="浏览…"
+                            Style="{StaticResource Action}" Click="ChooseOutput" Margin="10,0,0,0" Height="34" VerticalAlignment="Center" ToolTip="选择 BIN 输出位置"/>
                 </Grid>
             </Border>
-        </StackPanel>
-        </ScrollViewer>
+            <Grid Grid.Row="2" x:Name="ConversionPane">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*" MinHeight="132"/>
+                    <RowDefinition Height="1.04*" MaxHeight="228"/>
+                </Grid.RowDefinitions>
+                <Grid>
+                    <Border x:Name="ModeRow" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1"
+                            Background="{DynamicResource Surface}" Padding="20,12">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="66"/><ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <TextBlock Style="{StaticResource Note}" Text="输出方式"/>
+                            <Border Grid.Column="1" Background="{DynamicResource Hover}" CornerRadius="6" Padding="2">
+                                <StackPanel Orientation="Horizontal">
+                                    <RadioButton x:Name="SeparateMode" Style="{StaticResource Segment}" Tag="Separate" Checked="ModeChanged"
+                                                 AutomationProperties.Name="按目录分包" ToolTip="子目录可单独导出，其余图片归入上级包。">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Path Width="15" Height="15" Margin="0,0,6,0" StrokeThickness="1.15"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                                  Data="M5.5,1.5h4v3h-4z M7.5,4.5v3 M2.5,10v-2.5h10v2.5 M.5,10h4v3h-4z M10.5,10h4v3h-4z"/>
+                                            <TextBlock Text="按目录分包"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="NewMode" Style="{StaticResource Segment}" Tag="New" Checked="ModeChanged"
+                                                 AutomationProperties.Name="合成一个 BIN" ToolTip="将勾选的图片合成一个 BIN。">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Path Width="15" Height="15" Margin="0,0,6,0" StrokeThickness="1.15"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                                  Data="M7.5,.7L14,4.1v6.8L7.5,14.3 1,10.9V4.1Z M1,4.1L7.5,7.5 14,4.1 M7.5,7.5v6.8 M4.25,2.4l6.5,3.4"/>
+                                            <TextBlock Text="合成一个 BIN"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                    <RadioButton x:Name="AppendMode" Style="{StaticResource Segment}" Tag="Append" Checked="ModeChanged"
+                                                 AutomationProperties.Name="追加到已有 BIN" ToolTip="新图优先。更改文件名或输出位置可以保留目标包。">
+                                        <StackPanel Orientation="Horizontal">
+                                            <Path Width="15" Height="15" Margin="0,0,6,0" StrokeThickness="1.2"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=RadioButton}}"
+                                                  Data="M4.4,4.2L7.5,1 10.6,4.2 M7.5,1V6C7.5,10 2,9 2,14 M7.5,6C7.5,10 13,9 13,14"/>
+                                            <TextBlock Text="追加到已有 BIN"/>
+                                        </StackPanel>
+                                    </RadioButton>
+                                </StackPanel>
+                            </Border>
+                            <TextBlock x:Name="ModeHint" Grid.Column="2" Style="{StaticResource Note}" Margin="12,0" FontSize="12"
+                                       SizeChanged="FitModeHint" TextTrimming="CharacterEllipsis"/>
+                            <CheckBox Grid.Column="3" x:Name="LowMemory" Style="{StaticResource Check}" Content="低内存模式"
+                                      Click="ChangeLowMemory" ToolTip="逐张编码，减少内存占用。转换可能更慢，画质不变。"/>
+                            <DockPanel x:Name="AppendRow" Grid.Row="1" Grid.ColumnSpan="4" Margin="0,9,0,0" Visibility="Collapsed">
+                                <TextBlock Style="{StaticResource Note}" Width="66" Text="目标 BIN"/>
+                                <Button x:Name="ChoosePackButton" DockPanel.Dock="Right" Content="另选…" Click="AddPacks"
+                                        Style="{StaticResource Action}" Margin="10,0,0,0" Width="76"/>
+                                <ComboBox x:Name="AppendBox" DisplayMemberPath="Name" AutomationProperties.Name="目标 BIN"
+                                          MinHeight="32" SelectionChanged="AppendChanged" VerticalContentAlignment="Center"/>
+                            </DockPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+                <Grid Grid.Row="1">
+                    <Grid x:Name="Choices" MaxHeight="325" Background="{DynamicResource Surface}">
+                        <Grid.Resources>
+                            <Style x:Key="FolderToggle" TargetType="CheckBox">
+                                <Setter Property="Width" Value="39"/>
+                                <Setter Property="Height" Value="32"/>
+                                <Setter Property="VerticalAlignment" Value="Center"/>
+                                <Setter Property="Cursor" Value="Hand"/>
+                                <Setter Property="IsEnabled" Value="{Binding CanToggle}"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="CheckBox">
+                                            <Grid Background="Transparent">
+                                                <Border x:Name="Track" Width="32" Height="18" CornerRadius="9" Background="{DynamicResource Rail}">
+                                                    <Grid Margin="3,0">
+                                                        <Ellipse x:Name="Thumb" Width="12" Height="12" Fill="White" HorizontalAlignment="Left"/>
+                                                        <Rectangle x:Name="Mixed" Width="6" Height="2" Fill="{DynamicResource Accent}" Visibility="Collapsed"/>
+                                                    </Grid>
+                                                </Border>
+                                                <Border x:Name="FocusRing" Width="38" Height="24" CornerRadius="12" BorderBrush="{DynamicResource Ink}" BorderThickness="1" Visibility="Hidden"/>
+                                            </Grid>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsChecked" Value="True">
+                                                    <Setter TargetName="Track" Property="Background" Value="{DynamicResource Fill}"/>
+                                                    <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                                                </Trigger>
+                                                <Trigger Property="IsChecked" Value="{x:Null}">
+                                                    <Setter TargetName="Track" Property="Background" Value="{DynamicResource Fill}"/>
+                                                    <Setter TargetName="Track" Property="Opacity" Value=".73"/>
+                                                    <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Center"/>
+                                                    <Setter TargetName="Mixed" Property="Visibility" Value="Visible"/>
+                                                </Trigger>
+                                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/></Trigger>
+                                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Track" Property="Opacity" Value=".82"/></Trigger>
+                                                <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".35"/></Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                            <Style x:Key="FolderRow" TargetType="TreeViewItem">
+                                <Setter Property="IsExpanded" Value="{Binding Expanded, Mode=TwoWay}"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="TreeViewItem">
+                                            <StackPanel>
+                                                <Border x:Name="Row" Background="Transparent" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Height="45">
+                                                    <Grid>
+                                                        <Border x:Name="Bar" Background="{DynamicResource Accent}" HorizontalAlignment="Left" Width="3" Margin="0,5" CornerRadius="1.5" Visibility="Hidden"/>
+                                                        <ContentPresenter x:Name="PART_Header" ContentSource="Header" VerticalAlignment="Center"/>
+                                                    </Grid>
+                                                </Border>
+                                                <ItemsPresenter x:Name="Children"/>
+                                            </StackPanel>
+                                            <ControlTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding IsRoot}" Value="False"><Setter TargetName="Row" Property="Height" Value="41"/></DataTrigger>
+                                                <Trigger Property="IsExpanded" Value="False"><Setter TargetName="Children" Property="Visibility" Value="Collapsed"/></Trigger>
+                                                <Trigger SourceName="Row" Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+                                                <Trigger Property="IsSelected" Value="True">
+                                                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource Selected}"/>
+                                                    <Setter TargetName="Bar" Property="Visibility" Value="Visible"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </Grid.Resources>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="50"/><RowDefinition Height="32"/><RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <DockPanel x:Name="ChoiceToolbar" Margin="20,0" LastChildFill="False">
+                            <TextBlock FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Text="图片目录"/>
+                            <TextBlock x:Name="CountValue" Margin="10,0" Style="{StaticResource Note}"/>
+                            <Button x:Name="ExpandButton" DockPanel.Dock="Right" Click="ExpandFolders" Style="{StaticResource Link}" Content="展开全部"/>
+                            <Button x:Name="ChildrenButton" DockPanel.Dock="Right" Click="ShowChildren" Style="{StaticResource Link}" Margin="0,0,14,0" Visibility="Collapsed"/>
+                        </DockPanel>
+                        <Border Grid.Row="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1">
+                            <Grid Width="{Binding ActualWidth, ElementName=DirectoryList}" HorizontalAlignment="Left">
+                                <Grid Margin="20,0,16,0" TextElement.FontSize="12" TextElement.Foreground="{DynamicResource Secondary}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="30"/><ColumnDefinition Width="243*"/><ColumnDefinition Width="78"/>
+                                        <ColumnDefinition Width="108*" MinWidth="84"/><ColumnDefinition Width="130*" MinWidth="104"/>
+                                        <ColumnDefinition Width="183*"/><ColumnDefinition Width="126"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="SelectAll" AutomationProperties.AutomationId="SelectAll" AutomationProperties.Name="全选" ToolTip="全选或取消全选"
+                                              HorizontalAlignment="Left" Width="22" Style="{StaticResource Check}" IsEnabled="False" Click="SelectFolders"/>
+                                    <TextBlock Grid.Column="1" Text="名称" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="2" Text="图片数" TextAlignment="Right" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3" Text="大小" TextAlignment="Right" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                ToolTip="按目录分包时生效。父目录开关只切换已勾选的下级目录。并排显示时，左侧控制本目录，右侧控制下一级。">
+                                        <TextBlock Text="单独导出"/>
+                                        <TextBlock Text="&#xE946;" Style="{StaticResource Icon}" FontSize="11" Margin="5,0,0,0"/>
+                                    </StackPanel>
+                                    <TextBlock Grid.Column="5" Text="写入文件" VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="6" Text="操作" TextAlignment="Center" VerticalAlignment="Center"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+                        <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Focusable="False">
+                            <TreeView x:Name="DirectoryList" AutomationProperties.AutomationId="DirectoryList" Background="Transparent"
+                                      ItemContainerStyle="{StaticResource FolderRow}" PreviewKeyDown="TreeKey" SelectedItemChanged="PreviewFolder"
+                                      TreeViewItem.Expanded="ExpansionChanged" TreeViewItem.Collapsed="ExpansionChanged" ContextMenuOpening="FolderMenuOpening">
+                                <TreeView.Template>
+                                    <ControlTemplate TargetType="TreeView"><ItemsPresenter/></ControlTemplate>
+                                </TreeView.Template>
+                                <TreeView.ContextMenu>
+                                    <ContextMenu>
+                                        <MenuItem x:Name="OnlyFolder" Header="仅选择此目录" Click="ChooseOnlyFolder"/>
+                                        <MenuItem x:Name="SplitChildren" Header="分别选择下一级目录" Click="ChooseChildren"/>
+                                        <MenuItem x:Name="DeselectFolder" Header="取消选择此目录" Click="UncheckFolder"/>
+                                        <Separator/>
+                                        <MenuItem x:Name="OpenSourceFolder" Header="打开所在文件夹" Click="Open"/>
+                                    </ContextMenu>
+                                </TreeView.ContextMenu>
+                                <TreeView.ItemTemplate>
+                                    <HierarchicalDataTemplate ItemsSource="{Binding Children}" ItemContainerStyle="{StaticResource FolderRow}">
+                                        <Grid Margin="20,0,16,0" Height="39">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="30"/><ColumnDefinition Width="243*"/><ColumnDefinition Width="78"/>
+                                                <ColumnDefinition Width="108*" MinWidth="84"/><ColumnDefinition Width="130*" MinWidth="104"/>
+                                                <ColumnDefinition Width="183*"/><ColumnDefinition Width="126"/>
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox Style="{StaticResource Check}" AutomationProperties.AutomationId="{Binding Id}" AutomationProperties.Name="{Binding Label}"
+                                                      Width="22" HorizontalAlignment="Left" IsEnabled="{Binding Enabled}" IsChecked="{Binding Checked, Mode=OneWay}" Click="SelectFolder"/>
+                                            <DockPanel Grid.Column="1" Margin="{Binding Indent}" ToolTip="{Binding Hint}">
+                                                <ToggleButton x:Name="Arrow" Focusable="False" Width="22" Height="32" AutomationProperties.Name="展开或折叠目录"
+                                                              IsChecked="{Binding Expanded, Mode=TwoWay}">
+                                                    <ToggleButton.Template>
+                                                        <ControlTemplate TargetType="ToggleButton">
+                                                            <Border Background="Transparent">
+                                                                <Path x:Name="Chevron" Data="M1,1 L5,5 L1,9" Stretch="None" Stroke="{DynamicResource Ink}"
+                                                                      StrokeThickness="1.4" StrokeLineJoin="Round" RenderTransformOrigin=".5,.5"
+                                                                      VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsChecked" Value="True">
+                                                                    <Setter TargetName="Chevron" Property="RenderTransform">
+                                                                        <Setter.Value><RotateTransform Angle="90"/></Setter.Value>
+                                                                    </Setter>
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </ToggleButton.Template>
+                                                </ToggleButton>
+                                                <Viewbox Width="19" Height="17" Margin="3,0,8,0"><Image Source="{StaticResource FolderIcon}"/></Viewbox>
+                                                <TextBlock x:Name="FolderLabel" Foreground="{DynamicResource Ink}" Text="{Binding Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                            </DockPanel>
+                                            <TextBlock Grid.Column="2" Style="{StaticResource Stat}" Text="{Binding Quantity}"/>
+                                            <TextBlock Grid.Column="3" Style="{StaticResource Stat}" Text="{Binding Size}"/>
+                                            <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <CheckBox x:Name="OwnSwitch" Style="{StaticResource FolderToggle}" Visibility="Collapsed" Click="ToggleSeparate"
+                                                          AutomationProperties.AutomationId="{Binding SeparateId}" AutomationProperties.Name="单独导出本目录"
+                                                          IsChecked="{Binding Separate, Mode=OneWay}" ToolTip="单独导出本目录"/>
+                                                <CheckBox x:Name="ChildrenSwitch" Style="{StaticResource FolderToggle}" Visibility="Collapsed" Click="ToggleChildren"
+                                                          AutomationProperties.AutomationId="{Binding ChildrenId}" AutomationProperties.Name="分别导出已勾选的下一级目录"
+                                                          IsEnabled="{Binding CanToggleChildren}" IsChecked="{Binding ChildrenSeparate, Mode=OneWay}" ToolTip="分别导出已勾选的下一级目录"/>
+                                                <TextBlock x:Name="Dash" Style="{StaticResource Note}" Text="—"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="5" x:Name="Destination" Text="{Binding Target}" ToolTip="{Binding Target}" Margin="0,0,7,0"
+                                                       VerticalAlignment="Center" Foreground="{DynamicResource Secondary}" TextTrimming="CharacterEllipsis"/>
+                                            <StackPanel Grid.Column="6" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                <Button Style="{StaticResource Link}" Content="仅选" Click="ChooseOnlyFolder" AutomationProperties.AutomationId="{Binding OnlyId}"
+                                                        ToolTip="仅选择此目录" IsEnabled="{Binding Enabled}"/>
+                                                <Rectangle Fill="{DynamicResource Line}" Width="1" Height="13" Margin="7,0,5,0"/>
+                                                <Button Style="{StaticResource IconButton}" ToolTip="打开所在文件夹" AutomationProperties.Name="打开所在文件夹"
+                                                        AutomationProperties.AutomationId="{Binding OpenId}" Click="OpenFolder">
+                                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE838;" FontSize="14"/>
+                                                </Button>
+                                                <Rectangle Fill="{DynamicResource Line}" Width="1" Height="13" Margin="5,0"/>
+                                                <Button Style="{StaticResource IconButton}" ToolTip="删除原图…" AutomationProperties.Name="删除原图"
+                                                        AutomationProperties.AutomationId="{Binding DeleteId}" Click="DeleteFolder" IsEnabled="{Binding Enabled}">
+                                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE74D;" FontSize="14"/>
+                                                </Button>
+                                            </StackPanel>
+                                        </Grid>
+                                        <HierarchicalDataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Children.Count}" Value="0"><Setter TargetName="Arrow" Property="Visibility" Value="Hidden"/></DataTrigger>
+                                            <DataTrigger Binding="{Binding IsRoot}" Value="True"><Setter TargetName="FolderLabel" Property="FontWeight" Value="SemiBold"/></DataTrigger>
+                                            <DataTrigger Binding="{Binding ShowSeparate}" Value="True">
+                                                <Setter TargetName="OwnSwitch" Property="Visibility" Value="Visible"/>
+                                                <Setter TargetName="Dash" Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding ShowChildren}" Value="True">
+                                                <Setter TargetName="ChildrenSwitch" Property="Visibility" Value="Visible"/>
+                                                <Setter TargetName="Dash" Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding HighlightTarget}" Value="True">
+                                                <Setter TargetName="Destination" Property="Foreground" Value="{DynamicResource Accent}"/>
+                                                <Setter TargetName="Destination" Property="FontWeight" Value="SemiBold"/>
+                                            </DataTrigger>
+                                        </HierarchicalDataTemplate.Triggers>
+                                    </HierarchicalDataTemplate>
+                                </TreeView.ItemTemplate>
+                            </TreeView>
+                        </ScrollViewer>
+                        <TextBlock Grid.Row="2" x:Name="FolderHint" HorizontalAlignment="Center" Style="{StaticResource Note}" Text="请选择图包目录"/>
+                    </Grid>
+                </Grid>
+                <Border Grid.Row="2" x:Name="Summary" Background="{DynamicResource Panel}"
+                        BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="66*"/><ColumnDefinition Width="34*"/></Grid.ColumnDefinitions>
+                        <Grid x:Name="OutputPanel" Margin="20,0,18,5">
+                            <Grid.RowDefinitions><RowDefinition Height="44"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                            <DockPanel>
+                                <TextBlock Text="输出清单" VerticalAlignment="Center" FontSize="15" FontWeight="DemiBold"/>
+                                <Button x:Name="EditNamesButton" DockPanel.Dock="Right" Click="EditNames" Style="{StaticResource Link}"
+                                        AutomationProperties.Name="编辑文件名" Margin="8,0,0,0">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Style="{StaticResource Icon}" Text="&#xE70F;" FontSize="13" Margin="0,0,5,0"/>
+                                        <TextBlock Text="编辑文件名"/>
+                                    </StackPanel>
+                                </Button>
+                                <TextBlock x:Name="OutputSummary" Style="{StaticResource Note}" FontSize="12" Margin="9,0,0,0"
+                                           TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                            <TextBlock x:Name="OutputHint" Grid.Row="1" Style="{StaticResource Note}" TextWrapping="Wrap"
+                                       VerticalAlignment="Top" Margin="0,12,0,0" Text="勾选图片目录后，在这里核对文件名和范围。"/>
+                            <ListBox Grid.Row="1" x:Name="OutputList" BorderThickness="0" Background="Transparent" Padding="0"
+                                     AutomationProperties.Name="输出清单" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                     ScrollViewer.VerticalScrollBarVisibility="Auto" VirtualizingPanel.ScrollUnit="Pixel">
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Line}" Padding="0,0,2,0"
+                                                            Background="Transparent">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid Height="55" ToolTip="{Binding Details}">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="34"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Grid Width="23" Height="28" VerticalAlignment="Center" HorizontalAlignment="Left">
+                                                <Path Stroke="{DynamicResource Accent}" StrokeThickness="1.2" StrokeLineJoin="Round"
+                                                      Fill="{DynamicResource Selected}" Data="M4,1H14L21,8V25Q21,27 19,27H4Q2,27 2,25V3Q2,1 4,1Z M14,1V8H21"/>
+                                                <TextBlock FontFamily="Segoe UI" Text="BIN" FontSize="8" FontWeight="SemiBold" Margin="0,5,0,0"
+                                                           VerticalAlignment="Center" HorizontalAlignment="Center" Foreground="{DynamicResource Accent}"/>
+                                            </Grid>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                                <TextBlock Text="{Binding Name}" FontSize="13.5" TextTrimming="CharacterEllipsis"
+                                                           FontWeight="DemiBold" Foreground="{DynamicResource Ink}"/>
+                                                <DockPanel Margin="0,2,0,0" HorizontalAlignment="Left">
+                                                    <TextBlock DockPanel.Dock="Right" Style="{StaticResource Note}" Text="{Binding Quantity}" FontSize="12"/>
+                                                    <TextBlock Style="{StaticResource Note}" Text="{Binding Scope}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                                                </DockPanel>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right">
+                                                <TextBlock Text="{Binding Volume}" Style="{StaticResource Stat}" ToolTip="{Binding Basis}"
+                                                           Foreground="{DynamicResource Ink}"/>
+                                                <TextBlock Text="{Binding Action}" FontSize="12" Margin="0,2,0,0" TextAlignment="Right">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Note}">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Replaces}" Value="True">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource Alert}"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                        <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{DynamicResource Line}">
+                            <Grid x:Name="PreviewPanel" Margin="14,0">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="44"/>
+                                    <RowDefinition Height="*"/>
+                                    <RowDefinition Height="44"/>
+                                </Grid.RowDefinitions>
+                                <DockPanel>
+                                    <StackPanel x:Name="PreviewPages" Visibility="Collapsed" Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+                                        <Button Style="{StaticResource IconButton}" Click="PreviousPhoto" ToolTip="上一张" AutomationProperties.Name="上一张"
+                                                AutomationProperties.AutomationId="PreviousPhoto" Width="26" Height="28" MinWidth="0" Padding="0">
+                                            <TextBlock Style="{StaticResource Icon}" FontSize="11" Text="&#xE76B;"/>
+                                        </Button>
+                                        <TextBlock x:Name="PageNumber" FontSize="12" Foreground="{DynamicResource Muted}"
+                                                   MinWidth="32" TextAlignment="Center" VerticalAlignment="Center"/>
+                                        <Button Style="{StaticResource IconButton}" Click="NextPhoto" ToolTip="下一张" AutomationProperties.Name="下一张"
+                                                AutomationProperties.AutomationId="NextPhoto" Width="26" Height="28" MinWidth="0" Padding="0">
+                                            <TextBlock Style="{StaticResource Icon}" FontSize="11" Text="&#xE76C;"/>
+                                        </Button>
+                                    </StackPanel>
+                                    <TextBlock Text="画质对照" VerticalAlignment="Center" FontSize="15" FontWeight="SemiBold"/>
+                                </DockPanel>
+                                <Border Grid.Row="1" CornerRadius="7" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                                        Background="{DynamicResource PreviewChecker}">
+                                    <Grid>
+                                        <Grid x:Name="Samples" Visibility="Collapsed" ClipToBounds="True" SizeChanged="PreviewResized">
+                                            <Grid x:Name="OriginalLayer">
+                                                <Viewbox Margin="4">
+                                                    <Image x:Name="Before" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                </Viewbox>
+                                            </Grid>
+                                            <Grid x:Name="ConvertedLayer">
+                                                <Viewbox Margin="4">
+                                                    <Image x:Name="After" Stretch="Fill" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                                </Viewbox>
+                                            </Grid>
+                                            <Border Background="#B0111927" CornerRadius="3" Padding="5,2" Margin="7" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                                <TextBlock Foreground="White" Text="原图" FontSize="11"/>
+                                            </Border>
+                                            <Border Background="#B0111927" CornerRadius="3" Padding="5,2" Margin="7" HorizontalAlignment="Right" VerticalAlignment="Top">
+                                                <TextBlock Foreground="White" Text="BC3" FontSize="11"/>
+                                            </Border>
+                                            <Canvas IsHitTestVisible="False">
+                                                <Border x:Name="SplitLine" Width="4" Height="{Binding ActualHeight, ElementName=Samples}" BorderThickness="1,0"
+                                                        BorderBrush="#38101825" Background="White"/>
+                                                <Border x:Name="SplitGrip" Width="24" Height="24" CornerRadius="12" Background="White"
+                                                        BorderBrush="#40242F42" BorderThickness="1">
+                                                    <Path Data="M4,0 L1,3 L4,6 M10,0 L13,3 L10,6" Stroke="#242F42" StrokeThickness="1.25"
+                                                          VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                                </Border>
+                                            </Canvas>
+                                            <Slider x:Name="ComparisonSlider" Minimum="0" Maximum="100" Value="50" SmallChange="2" LargeChange="10"
+                                                    AutomationProperties.Name="左右拖动对照原图和 BC3" AutomationProperties.AutomationId="ComparisonSlider"
+                                                    Cursor="SizeWE" ValueChanged="SplitChanged" PreviewMouseLeftButtonDown="StartSplit"
+                                                    PreviewMouseMove="DragSplit" PreviewMouseLeftButtonUp="EndSplit">
+                                                <Slider.Template>
+                                                    <ControlTemplate TargetType="Slider">
+                                                        <Border x:Name="FocusBorder" Background="Transparent" BorderThickness="2" CornerRadius="6"/>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                                <Setter TargetName="FocusBorder" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Slider.Template>
+                                            </Slider>
+                                        </Grid>
+                                        <TextBlock x:Name="EmptyText" Margin="8" Style="{StaticResource Note}" TextWrapping="Wrap" TextAlignment="Center"
+                                                   VerticalAlignment="Center" Text="选择文件夹后预览转换效果"/>
+                                    </Grid>
+                                </Border>
+                                <DockPanel Grid.Row="2">
+                                    <Button x:Name="CompareButton" AutomationProperties.AutomationId="CompareButton" AutomationProperties.Name="原尺寸对照"
+                                            Style="{StaticResource Link}" DockPanel.Dock="Right" Padding="4,2" Margin="6,0,-4,0" VerticalAlignment="Center"
+                                            Click="Compare" Visibility="Collapsed">
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE740;" FontSize="12" Margin="0,0,5,0"/>
+                                            <TextBlock Text="原尺寸对照" FontSize="12"/>
+                                        </StackPanel>
+                                    </Button>
+                                    <TextBlock x:Name="PreviewFile" Foreground="{DynamicResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis"
+                                               VerticalAlignment="Center"/>
+                                </DockPanel>
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
+            </Grid>
+            <Grid Grid.Row="2">
+                <Grid x:Name="LibraryPane" Visibility="Collapsed" Background="{DynamicResource Surface}">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="49"/><RowDefinition Height="33"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Margin="20,0">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button x:Name="OpenPackButton" Style="{StaticResource Link}" Click="Open" Content="打开目录"/>
+                            <Button x:Name="RetrieveButton" Style="{StaticResource Link}" Margin="10,0" Click="ChooseRemoved" Content="取回…"
+                                    ToolTip="取回 Removed 里的 BIN。1.x 图包请整套手动移回。"/>
+                            <Button x:Name="AddLegacyButton" Style="{StaticResource Link}" Click="ChooseLegacy" Content="选择 1.x 目录…"/>
+                            <Button x:Name="AddPacksButton" Style="{StaticResource Link}" Margin="10,0,0,0" Click="AddPacks" Content="＋ 添加 BIN"/>
+                        </StackPanel>
+                        <TextBlock VerticalAlignment="Center" FontSize="15" FontWeight="SemiBold" Text="本地图包"/>
+                        <TextBlock x:Name="PackSelection" Style="{StaticResource Note}" Margin="10,0,0,0" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <Border Grid.Row="1" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1">
+                        <Grid x:Name="PackHeader" Margin="20,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="26"/><ColumnDefinition/><ColumnDefinition Width="96"/>
+                                <ColumnDefinition Width="80"/><ColumnDefinition Width="86"/><ColumnDefinition Width="102"/><ColumnDefinition Width="164"/>
+                            </Grid.ColumnDefinitions>
+                            <CheckBox x:Name="CheckAllPacks" Style="{StaticResource Check}" Click="CheckAllBins" HorizontalAlignment="Left"
+                                      ToolTip="全选或清空可合并的 BIN" AutomationProperties.Name="全选可合并的 BIN"/>
+                            <TextBlock Grid.Column="1" Style="{StaticResource Note}" Text="文件名"/>
+                            <TextBlock Grid.Column="2" Style="{StaticResource Note}" Text="状态" HorizontalAlignment="Center"/>
+                            <TextBlock Grid.Column="3" Style="{StaticResource Note}" Text="图片数" HorizontalAlignment="Right" Margin="0,0,10,0"/>
+                            <TextBlock Grid.Column="4" Style="{StaticResource Note}" Text="大小" HorizontalAlignment="Right" Margin="0,0,10,0"/>
+                            <TextBlock Grid.Column="5" Style="{StaticResource Note}" Text="合并顺序" HorizontalAlignment="Center"
+                                       ToolTip="本次合并时，序号越大的图包优先级越高。游戏仍按文件名加载各个 BIN。"/>
+                            <TextBlock Grid.Column="6" Style="{StaticResource Note}" Text="操作" HorizontalAlignment="Center"/>
+                        </Grid>
+                    </Border>
+                    <ListBox Grid.Row="2" x:Name="PackList" SelectionChanged="PackSelected" AutomationProperties.Name="图包列表"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.ScrollChanged="PackScrolled"
+                             VirtualizingPanel.ScrollUnit="Pixel" VirtualizingPanel.VirtualizationMode="Recycling"
+                             Background="Transparent" BorderThickness="0" Padding="0" Foreground="{DynamicResource Ink}">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <Border x:Name="Row" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Background="Transparent">
+                                                <Grid Height="47">
+                                                    <ContentPresenter Margin="20,0"/>
+                                                    <Border x:Name="Bar" Width="3" Margin="0,5" CornerRadius="1.5" HorizontalAlignment="Left"/>
+                                                    <Border x:Name="Focus" IsHitTestVisible="False" BorderThickness="1"/>
+                                                </Grid>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Row" Property="Background" Value="{DynamicResource Hover}"/></Trigger>
+                                                <Trigger Property="IsSelected" Value="True"><Setter TargetName="Bar" Property="Background" Value="{DynamicResource Edge}"/></Trigger>
+                                                <DataTrigger Binding="{Binding Included}" Value="True">
+                                                    <Setter TargetName="Row" Property="Background" Value="{DynamicResource Selected}"/>
+                                                    <Setter TargetName="Bar" Property="Background" Value="{DynamicResource Accent}"/>
+                                                </DataTrigger>
+                                                <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Focus" Property="BorderBrush" Value="{DynamicResource Accent}"/></Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
+                        <ListBox.ItemTemplate>
+                            <DataTemplate>
+                                <Grid ToolTip="{Binding Hint}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="26"/><ColumnDefinition/><ColumnDefinition Width="96"/>
+                                        <ColumnDefinition Width="80"/><ColumnDefinition Width="86"/><ColumnDefinition Width="102"/><ColumnDefinition Width="164"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox x:Name="CheckPackButton" Style="{StaticResource Check}" Click="CheckPack" HorizontalAlignment="Left"
+                                              AutomationProperties.Name="{Binding Name}" IsChecked="{Binding Included, Mode=OneWay}"/>
+                                    <TextBlock x:Name="Unavailable" Style="{StaticResource Note}" Text="—" Visibility="Collapsed"/>
+                                    <DockPanel Grid.Column="1" Margin="-5,0,6,0">
+                                        <Button Style="{StaticResource IconButton}" Width="26" Height="28" Click="PreviewPack" IsEnabled="{Binding Valid}"
+                                                ToolTip="预览图包" AutomationProperties.Name="预览图包">
+                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE7B8;" FontSize="15"/>
+                                        </Button>
+                                        <TextBlock Text="{Binding Name}" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="3,0,0,0"/>
+                                    </DockPanel>
+                                    <TextBlock x:Name="PackStatus" Grid.Column="2" Style="{StaticResource Note}" Text="{Binding Status}" HorizontalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3" Style="{StaticResource Stat}" Text="{Binding Quantity}" HorizontalAlignment="Right" Margin="0,0,10,0"/>
+                                    <TextBlock Grid.Column="4" Style="{StaticResource Stat}" Text="{Binding Size}" HorizontalAlignment="Right" Margin="0,0,10,0"/>
+                                    <TextBlock Grid.Column="5" x:Name="NoPriority" Text="—" Style="{StaticResource Note}" HorizontalAlignment="Center"/>
+                                    <StackPanel Grid.Column="5" x:Name="Reorder" Orientation="Horizontal" HorizontalAlignment="Center" Visibility="Collapsed">
+                                        <Button x:Name="UpButton" Style="{StaticResource IconButton}" Width="28" Height="28" Click="MovePack" Tag="-1"
+                                                ToolTip="上移，降低本次合并优先级" AutomationProperties.Name="上移" IsEnabled="{Binding CanMoveUp}">
+                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE70E;" FontSize="11"/>
+                                        </Button>
+                                        <TextBlock Text="{Binding Priority}" TextAlignment="Center" MinWidth="25" VerticalAlignment="Center"
+                                                   FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
+                                        <Button x:Name="DownButton" Style="{StaticResource IconButton}" Width="28" Height="28" Click="MovePack" Tag="1"
+                                                ToolTip="下移，提高本次合并优先级" AutomationProperties.Name="下移" IsEnabled="{Binding CanMoveDown}">
+                                            <TextBlock Style="{StaticResource Icon}" Text="&#xE70D;" FontSize="11"/>
+                                        </Button>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="6" Orientation="Horizontal" HorizontalAlignment="Right" IsEnabled="{Binding Valid}">
+                                        <Button x:Name="MigrateButton" Style="{StaticResource Link}" Width="38" Content="迁移" Click="MigratePack" Visibility="Collapsed"/>
+                                        <Button x:Name="VerifyButton" Style="{StaticResource Link}" Width="38" Content="校验" Click="VerifyPack"/>
+                                        <Button x:Name="ToggleButton" Style="{StaticResource Link}" Width="38" Content="{Binding Toggle}" Click="TogglePack"/>
+                                        <Border Background="{DynamicResource Edge}" Width="1" Height="13" Margin="4,0"/>
+                                        <Button x:Name="RemoveButton" Style="{StaticResource Link}" Width="38" Foreground="{DynamicResource Secondary}" Content="移出" Click="RemovePack"/>
+                                    </StackPanel>
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding CanMerge}" Value="False">
+                                        <Setter TargetName="CheckPackButton" Property="Visibility" Value="Collapsed"/>
+                                        <Setter TargetName="Unavailable" Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Active}" Value="True">
+                                        <Setter TargetName="PackStatus" Property="Foreground" Value="{DynamicResource Success}"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Valid}" Value="False">
+                                        <Setter TargetName="PackStatus" Property="Foreground" Value="{DynamicResource Alert}"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Legacy}" Value="True">
+                                        <Setter TargetName="MigrateButton" Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Included}" Value="True">
+                                        <Setter TargetName="NoPriority" Property="Visibility" Value="Collapsed"/>
+                                        <Setter TargetName="Reorder" Property="Visibility" Value="Visible"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ListBox.ItemTemplate>
+                    </ListBox>
+                    <TextBlock x:Name="PackHint" Grid.Row="2" HorizontalAlignment="Center" Style="{StaticResource Note}"
+                               Text="没有找到图包。可拖入 BIN，或选择 1.x 图包目录。"/>
+                    <Border Grid.Row="3" Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="0,1,0,0" Padding="20,14">
+                        <StackPanel>
+                            <DockPanel>
+                                <TextBlock x:Name="PackAction" Text="合并为" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                <TextBox x:Name="ManagementName" Style="{StaticResource Input}" TextChanged="NameChanged"
+                                         Width="265" AutomationProperties.Name="管理图包输出文件名"/>
+                                <Button x:Name="ReturnToMerge" DockPanel.Dock="Right" Style="{StaticResource Link}" Click="EndMigration" Content="返回合并" Visibility="Collapsed"/>
+                                <TextBlock x:Name="PackDestination" Style="{StaticResource Note}" TextTrimming="CharacterEllipsis" Margin="10,0"/>
+                            </DockPanel>
+                            <TextBlock x:Name="MergeSequence" TextTrimming="CharacterEllipsis" Margin="0,9,0,0"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Grid>
+        </Grid>
         <StackPanel x:Name="StatusPanel" Grid.Row="1">
-            <DockPanel x:Name="StatusRow" Margin="20,4,20,11" Visibility="Collapsed">
+            <DockPanel x:Name="StatusRow" Margin="20,8,20,10" Visibility="Collapsed">
                 <Button x:Name="DetailsButton" Click="ShowDetails" Visibility="Collapsed" Style="{StaticResource Link}"
                         Content="查看处理明细" DockPanel.Dock="Right" Margin="10,0,0,0"/>
                 <TextBlock x:Name="ProgressText" AutomationProperties.AutomationId="ProgressText" DockPanel.Dock="Right"
@@ -378,46 +684,62 @@
                 </StackPanel>
             </DockPanel>
             <ProgressBar x:Name="WorkProgress" AutomationProperties.AutomationId="WorkProgress" Height="5" Margin="20,0,20,12"
-                         Foreground="{StaticResource Accent}" Visibility="Collapsed"/>
+                         Foreground="{DynamicResource Accent}" Visibility="Collapsed"/>
             <Button x:Name="LeftoversButton" Style="{StaticResource Link}" Visibility="Collapsed" Click="ShowLeftovers"
                     HorizontalAlignment="Left" Margin="18,0,20,9"/>
         </StackPanel>
-        <Border x:Name="Footer" Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="#19000000" Background="#70EDEFF3" Padding="20,13,20,11">
-            <StackPanel>
-                <DockPanel LastChildFill="False">
-                    <Button x:Name="RestoreButton" AutomationProperties.AutomationId="RestoreButton" Style="{StaticResource Action}"
-                            Content="恢复原版" Click="RestorePack" Visibility="Collapsed" MinWidth="96" ToolTipService.ShowOnDisabled="True"
-                            ToolTip="核对原图和 XML，移除当前文件夹内全部已启用的纹理包"/>
-                    <Button x:Name="OpenButton" Content="打开输出目录" Click="Open" Style="{StaticResource Link}" Margin="12,0,0,0" Visibility="Collapsed"/>
-                    <Button x:Name="CloseButton" AutomationProperties.AutomationId="CloseButton" DockPanel.Dock="Right" Style="{StaticResource Action}"
-                            Width="82" Margin="10,0,0,0" Click="Exit" Content="关闭"/>
+        <Border x:Name="Footer" Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Line}" Padding="21,12" MinHeight="71">
+            <DockPanel>
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="ManageSummary" Visibility="Collapsed" Style="{StaticResource Note}" Margin="0,0,12,0"/>
+                    <Button x:Name="PlanButton" Style="{StaticResource Action}" Click="ViewPlan" Margin="0,0,10,0" Height="35"
+                            AutomationProperties.Name="核对清单">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Style="{StaticResource Icon}" FontSize="14" Text="&#xEA37;" Margin="0,0,7,0"/>
+                            <TextBlock Text="核对清单"/>
+                        </StackPanel>
+                    </Button>
                     <Button x:Name="ConvertButton" AutomationProperties.AutomationId="ConvertButton" Style="{StaticResource Primary}"
-                            DockPanel.Dock="Right" IsEnabled="False" Click="Start"><TextBlock x:Name="ConvertLabel" Text="开始转换"/></Button>
-                    <Button x:Name="BackButton" Content="返回转换" Style="{StaticResource Primary}" DockPanel.Dock="Right"
-                            Visibility="Collapsed" Click="Manage"/>
+                            IsEnabled="False" Click="Start" MinWidth="120" Height="39" FontSize="14">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock x:Name="ConvertLabel" Text="开始转换" VerticalAlignment="Center"/>
+                            <TextBlock Style="{StaticResource Icon}" FontSize="13" Text="&#xE72A;" Margin="10,0,0,0"/>
+                        </StackPanel>
+                    </Button>
                     <Button x:Name="CancelButton" AutomationProperties.AutomationId="CancelButton" Style="{StaticResource Action}" Content="取消"
-                            DockPanel.Dock="Right" MinWidth="108" Click="Cancel" Visibility="Collapsed"/>
-                </DockPanel>
-                <DockPanel Margin="0,9,0,0" MinHeight="21">
-                    <Button x:Name="DeleteOriginalsButton" AutomationProperties.AutomationId="DeleteOriginalsButton"
-                            Style="{StaticResource Link}" DockPanel.Dock="Right" Margin="14,0,0,0" Foreground="{StaticResource Alert}"
-                            Content="删除原图…" Click="DeleteOriginals" Visibility="Collapsed"
-                            ToolTip="仅处理勾选范围内已转换且未改动的原图，保留 XML 和纹理包"/>
-                    <TextBlock x:Name="RestoreNote" AutomationProperties.AutomationId="RestoreNote" Style="{StaticResource Note}"
-                               TextWrapping="Wrap" Text="转换会保留原图和 XML。自行删除原件后，‘恢复原版’将不可用。"/>
-                </DockPanel>
-            </StackPanel>
+                            MinWidth="108" Click="Cancel" Visibility="Collapsed"/>
+                </StackPanel>
+                <Button x:Name="RestoreButton" AutomationProperties.AutomationId="RestoreButton" Style="{StaticResource Action}"
+                        Content="恢复原版…" Foreground="{DynamicResource Alert}" Click="RestorePack" Visibility="Collapsed" Height="35" VerticalAlignment="Center"
+                        Margin="0,0,12,0" ToolTip="核对原图和 XML，移除本层全部已启用的纹理包"/>
+                <Button x:Name="OpenButton" Content="打开输出目录" Click="Open" Style="{StaticResource Link}" Margin="0,0,11,0"
+                        Visibility="Collapsed" DockPanel.Dock="Right"/>
+                <StackPanel x:Name="ConversionTotals" VerticalAlignment="Center">
+                    <DockPanel>
+                        <TextBlock x:Name="FooterTotal" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" Text="已选 0 张"/>
+                        <TextBlock x:Name="Estimate" Style="{StaticResource Note}" Margin="16,0,0,0" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <DockPanel Margin="0,4,0,0">
+                        <Button x:Name="DeleteOriginalsButton" AutomationProperties.AutomationId="DeleteOriginalsButton"
+                                Style="{StaticResource Link}" DockPanel.Dock="Right" Margin="8,0,10,0" Foreground="{DynamicResource Alert}"
+                                Content="删除原图…" Click="DeleteOriginals" Visibility="Collapsed" MinHeight="18" FontSize="12"
+                                ToolTip="仅处理勾选范围内已转换且未改动的原图，保留 XML 和纹理包"/>
+                        <TextBlock x:Name="RestoreNote" AutomationProperties.AutomationId="RestoreNote" Style="{StaticResource Note}"
+                                   TextTrimming="CharacterEllipsis" FontSize="12" Text="保留原图和 XML，转换前请退出 FM27。"/>
+                    </DockPanel>
+                </StackPanel>
+            </DockPanel>
         </Border>
         <Border x:Name="DragHalo" Grid.RowSpan="3" Margin="3" Visibility="Collapsed" IsHitTestVisible="False" BorderThickness="2"
-                BorderBrush="{StaticResource Accent}" CornerRadius="7" Background="#130067B8"/>
-        <Grid x:Name="DialogOverlay" Grid.RowSpan="3" Visibility="Collapsed" Background="#49080D11" KeyboardNavigation.TabNavigation="Cycle">
-            <ScrollViewer VerticalAlignment="Center" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                <Border MaxWidth="545" VerticalAlignment="Center" Background="#FBFBFC" CornerRadius="9" BorderBrush="#26000000"
+                BorderBrush="{DynamicResource Accent}" CornerRadius="7" Background="#130067B8"/>
+        <Grid x:Name="DialogOverlay" Grid.RowSpan="3" Visibility="Collapsed" Background="#59344665" KeyboardNavigation.TabNavigation="Cycle">
+            <ScrollViewer x:Name="StandardDialog" VerticalAlignment="Center" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                <Border MaxWidth="545" VerticalAlignment="Center" Background="{DynamicResource Surface}" CornerRadius="9" BorderBrush="{DynamicResource Edge}"
                         BorderThickness="1" Padding="22,19" Margin="14">
                     <StackPanel>
                         <TextBlock x:Name="DialogTitle" FontSize="18" FontWeight="DemiBold" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="DialogBody" Margin="0,10,0,4" LineHeight="22" TextWrapping="Wrap" Foreground="{StaticResource Secondary}"/>
-                        <TextBox x:Name="Details" AutomationProperties.AutomationId="Details" IsReadOnly="True" TextWrapping="Wrap"
+                        <TextBlock x:Name="DialogBody" Margin="0,10,0,4" LineHeight="22" TextWrapping="Wrap" Foreground="{DynamicResource Secondary}"/>
+                        <TextBox x:Name="Details" Style="{StaticResource Input}" AutomationProperties.AutomationId="Details" IsReadOnly="True" Background="{DynamicResource Panel}" TextWrapping="Wrap"
                                  VerticalScrollBarVisibility="Auto" Margin="0,8,0,0" MaxHeight="228" Padding="9"/>
                         <ListBox x:Name="NameEditor" MaxHeight="264" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
                                  Visibility="Collapsed" Margin="0,10,0,0" AutomationProperties.Name="按目录编辑 BIN 文件名">
@@ -444,9 +766,6 @@
                                 <TextBox x:Name="DefaultOutput" AutomationProperties.Name="默认输出位置" Style="{StaticResource Input}"/>
                             </DockPanel>
                             <CheckBox x:Name="DefaultAll" Content="扫描后默认全选图片" Style="{StaticResource Check}"/>
-                            <CheckBox x:Name="LowMemory" Content="低内存模式" Style="{StaticResource Check}" Margin="0,5,0,0"/>
-                            <TextBlock Style="{StaticResource Note}" TextWrapping="Wrap" Margin="24,0,0,0"
-                                       Text="默认自动调节。开启后同时处理的图片更少，整理映射更省内存，转换可能较慢。"/>
                         </StackPanel>
                         <ItemsControl x:Name="LeftoverFolders" Visibility="Collapsed">
                             <ItemsControl.ItemTemplate>
@@ -460,18 +779,193 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
-                            <StackPanel x:Name="MemoryActions" Orientation="Horizontal" Visibility="Collapsed">
-                                <Button x:Name="OpenImageFolder" Style="{StaticResource Action}" Click="Open"
-                                        Content="打开所在文件夹" Margin="0,0,8,0"/>
-                                <Button x:Name="RetrySeparate" Style="{StaticResource Action}" Click="ChooseRetry" Content="按目录分别生成"/>
-                                <Button x:Name="RetryLowMemory" Style="{StaticResource Action}" Click="ChooseRetry"
-                                        Content="低内存模式重试" Margin="8,0,0,0" ToolTip="仅对本次重试生效，不改变设置"/>
-                            </StackPanel>
                             <Button x:Name="DialogReject" AutomationProperties.AutomationId="DialogReject" Style="{StaticResource Action}"
                                     Content="取消" Click="Reject" MinWidth="80"/>
                             <Button x:Name="DialogAccept" AutomationProperties.AutomationId="DialogAccept" Style="{StaticResource Primary}"
                                     Content="确定" MinWidth="92" Click="Accept" Margin="8,0,0,0"/>
                         </StackPanel>
+                    </StackPanel>
+                </Border>
+            </ScrollViewer>
+            <ScrollViewer x:Name="MemoryActions" Visibility="Collapsed" VerticalAlignment="Center" Focusable="False"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ScrollViewer.Resources>
+                    <Style x:Key="RecoveryChoice" TargetType="Button">
+                        <Setter Property="Margin" Value="0,8,0,0"/>
+                        <Setter Property="MinHeight" Value="64"/>
+                        <Setter Property="Template">
+                            <Setter.Value>
+                                <ControlTemplate TargetType="Button">
+                                    <Border x:Name="Frame" CornerRadius="8" BorderBrush="{DynamicResource Edge}" BorderThickness="1"
+                                            Padding="13,9" Background="{DynamicResource Surface}">
+                                        <DockPanel VerticalAlignment="Center">
+                                            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Icon}" Text="&#xE76C;" FontSize="11"
+                                                       Foreground="{DynamicResource Secondary}" Margin="9,0,0,0"/>
+                                            <ContentPresenter/>
+                                        </DockPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Hover}"/>
+                                        </Trigger>
+                                        <Trigger Property="IsPressed" Value="True">
+                                            <Setter TargetName="Frame" Property="Background" Value="{DynamicResource Selected}"/>
+                                        </Trigger>
+                                        <Trigger Property="IsKeyboardFocused" Value="True">
+                                            <Setter TargetName="Frame" Property="BorderBrush" Value="{DynamicResource Accent}"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </Setter.Value>
+                        </Setter>
+                    </Style>
+                </ScrollViewer.Resources>
+                <Border MaxWidth="496" Margin="14" CornerRadius="12" BorderThickness="1" BorderBrush="{DynamicResource Line}"
+                        Background="{DynamicResource Surface}" TextElement.Foreground="{DynamicResource Ink}">
+                    <StackPanel>
+                        <StackPanel Margin="23,18,23,20">
+                            <DockPanel>
+                                <Button DockPanel.Dock="Right" Click="Reject" Style="{StaticResource IconButton}" ToolTip="返回调整"
+                                        AutomationProperties.Name="关闭提示" Margin="10,0,0,0">
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE711;" FontSize="13"/>
+                                </Button>
+                                <TextBlock Style="{StaticResource Icon}" Text="&#xE7BA;" Foreground="{DynamicResource Alert}"
+                                           FontSize="16" Margin="0,0,11,0"/>
+                                <TextBlock x:Name="RecoveryTitle" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="17" FontWeight="DemiBold"/>
+                            </DockPanel>
+                            <TextBlock x:Name="RecoverySummary" Foreground="{DynamicResource Secondary}" Margin="0,12,0,4"
+                                       LineHeight="22" TextWrapping="Wrap" FontSize="13"/>
+                            <ItemsControl x:Name="RecoverySteps" Margin="0,13,0,13">
+                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Rows="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition/><ColumnDefinition Width="29"/><ColumnDefinition/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border x:Name="Left" Height="1" Background="{DynamicResource Line}"/>
+                                                <Border x:Name="Right" Height="1" Background="{DynamicResource Line}" Grid.Column="2"/>
+                                                <Border x:Name="Dot" Width="21" Height="21" CornerRadius="11" Grid.Column="1"
+                                                        BorderThickness="1" BorderBrush="{DynamicResource Edge}">
+                                                    <TextBlock x:Name="Mark" FontSize="11" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource Secondary}" Text="{Binding Mark}"/>
+                                                </Border>
+                                            </Grid>
+                                            <TextBlock x:Name="Label" Text="{Binding Label}" HorizontalAlignment="Center" FontSize="12"
+                                                       Foreground="{DynamicResource Secondary}" Margin="0,5,0,0"/>
+                                        </StackPanel>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding First}" Value="True">
+                                                <Setter TargetName="Left" Property="Visibility" Value="Hidden"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Last}" Value="True">
+                                                <Setter TargetName="Right" Property="Visibility" Value="Hidden"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Done}" Value="True">
+                                                <Setter TargetName="Left" Property="Background" Value="{DynamicResource Success}"/>
+                                                <Setter TargetName="Right" Property="Background" Value="{DynamicResource Success}"/>
+                                                <Setter TargetName="Dot" Property="Background" Value="{DynamicResource Success}"/>
+                                                <Setter TargetName="Dot" Property="BorderBrush" Value="{DynamicResource Success}"/>
+                                                <Setter TargetName="Mark" Property="Foreground" Value="{DynamicResource Surface}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Failed}" Value="True">
+                                                <Setter TargetName="Left" Property="Background" Value="{DynamicResource Success}"/>
+                                                <Setter TargetName="Dot" Property="BorderBrush" Value="{DynamicResource Alert}"/>
+                                                <Setter TargetName="Mark" Property="Foreground" Value="{DynamicResource Alert}"/>
+                                                <Setter TargetName="Label" Property="Foreground" Value="{DynamicResource Alert}"/>
+                                                <Setter TargetName="Label" Property="FontWeight" Value="DemiBold"/>
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <StackPanel x:Name="RecoveryImage">
+                                <Border Background="{DynamicResource Panel}" BorderBrush="{DynamicResource Line}" BorderThickness="1"
+                                        CornerRadius="6" Padding="11,9" Margin="0,6,0,9">
+                                    <TextBlock x:Name="RecoveryPath" FontSize="13" FontFamily="Consolas" LineHeight="21" TextWrapping="Wrap"/>
+                                </Border>
+                                <TextBlock x:Name="RecoverySize" FontWeight="DemiBold"/>
+                                <TextBlock x:Name="RecoveryImageNote" Style="{StaticResource Note}" TextWrapping="Wrap" Margin="0,5,0,10"/>
+                                <Border Height="1" Background="{DynamicResource Line}"/>
+                            </StackPanel>
+                            <ListBox x:Name="RecoveryOutputs" MaxHeight="177" Background="Transparent" BorderThickness="0"
+                                     Focusable="False" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
+                                     VirtualizingPanel.IsVirtualizing="True" ScrollViewer.CanContentScroll="True" AutomationProperties.Name="图包处理状态">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <DockPanel Height="56" ToolTip="{Binding Path}">
+                                            <TextBlock x:Name="OutputStatus" Text="{Binding Status}" DockPanel.Dock="Right"
+                                                       Foreground="{DynamicResource Secondary}" VerticalAlignment="Center" Margin="14,0,0,0"/>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding Name}" Foreground="{DynamicResource Ink}" TextTrimming="CharacterEllipsis" FontWeight="DemiBold"/>
+                                                <TextBlock Text="{Binding Count}" Style="{StaticResource Note}" FontSize="12" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                        </DockPanel>
+                                        <DataTemplate.Triggers>
+                                            <DataTrigger Binding="{Binding Failed}" Value="True">
+                                                <Setter TargetName="OutputStatus" Property="Foreground" Value="{DynamicResource Alert}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding Saved}" Value="True">
+                                                <Setter TargetName="OutputStatus" Property="Foreground" Value="{DynamicResource Success}"/>
+                                            </DataTrigger>
+                                        </DataTemplate.Triggers>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Focusable" Value="False"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <Border BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Line}">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                            </ListBox>
+                            <Button x:Name="OpenImageFolder" Click="Open" Style="{StaticResource RecoveryChoice}" AutomationProperties.Name="定位图片">
+                                <DockPanel>
+                                    <TextBlock Style="{StaticResource Icon}" Text="&#xE8B7;" Foreground="{DynamicResource Accent}" FontSize="18" Margin="0,0,13,0"/>
+                                    <StackPanel>
+                                        <TextBlock Text="定位图片" Foreground="{DynamicResource Ink}" FontWeight="DemiBold"/>
+                                        <TextBlock Style="{StaticResource Note}" Text="打开原图所在文件夹。请保留原件，检查图片尺寸。" Margin="0,4,0,0" FontSize="12" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
+                            <Button x:Name="RetryLowMemory" Click="ChooseRetry" Style="{StaticResource RecoveryChoice}" AutomationProperties.Name="低内存模式重试">
+                                <DockPanel>
+                                    <Path Width="18" Height="13" Stroke="{DynamicResource Accent}" StrokeThickness="1.3" Margin="0,0,13,0"
+                                          Data="M1,1H17V10H1Z M4,4V7 M7,4V7 M10,4V7 M13,4V7 M4,10V13 M8,10V13 M12,10V13"/>
+                                    <StackPanel>
+                                        <TextBlock Text="低内存模式重试" Foreground="{DynamicResource Ink}" FontWeight="DemiBold"/>
+                                        <TextBlock x:Name="RetryHint" Style="{StaticResource Note}" Margin="0,4,0,0" FontSize="12" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
+                            <Button x:Name="RetrySeparate" Click="ChooseRetry" Style="{StaticResource RecoveryChoice}">
+                                <DockPanel>
+                                    <Path Width="18" Height="17" Stroke="{DynamicResource Accent}" StrokeThickness="1.3" Margin="0,0,13,0"
+                                          Data="M7,1H11V5H7Z M9,5V8 M3,11V8H15V11 M1,11H5V15H1Z M13,11H17V15H13Z"/>
+                                    <StackPanel>
+                                        <TextBlock x:Name="SplitTitle" Foreground="{DynamicResource Ink}" FontWeight="DemiBold"/>
+                                        <TextBlock x:Name="SplitHint" Style="{StaticResource Note}" Margin="0,4,0,0" FontSize="12" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </DockPanel>
+                            </Button>
+                            <TextBox x:Name="RecoveryDetails" Style="{StaticResource Input}" IsReadOnly="True" TextWrapping="Wrap"
+                                     VerticalScrollBarVisibility="Auto" Visibility="Collapsed" Margin="0,10,0,0" MaxHeight="150"/>
+                        </StackPanel>
+                        <Border Background="{DynamicResource Panel}" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource Line}"
+                                CornerRadius="0,0,12,12" Padding="23,13">
+                            <DockPanel LastChildFill="False">
+                                <Button x:Name="RecoveryMore" Content="查看处理明细" Style="{StaticResource Link}" Click="ToggleRecoveryDetails"/>
+                                <Button x:Name="RecoveryBack" Content="返回调整" DockPanel.Dock="Right" MinWidth="84" Style="{StaticResource Action}" Click="Reject"/>
+                            </DockPanel>
+                        </Border>
                     </StackPanel>
                 </Border>
             </ScrollViewer>

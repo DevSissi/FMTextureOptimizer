@@ -5,7 +5,8 @@ using System.Windows.Media.Imaging;
 
 namespace FMTextureOptimizer.Converter;
 
-internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Converted, int Bytes, int Position, bool LibraryOnly = false)
+internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Converted, int Bytes, int Position,
+    int PackedWidth, int PackedHeight, bool LibraryOnly = false)
 {
     internal static PhotoPair FromBin(IBinSource source, int index)
     {
@@ -14,15 +15,16 @@ internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Conve
         byte[] compressed = GC.AllocateUninitializedArray<byte>(frame.Length);
         source.ReadFrame(image.Frame, compressed);
         var view = Decode(new(frame.Width, frame.Height, compressed, false), frame.Width, frame.Height);
-        return new(image.Path, view, view, compressed.Length, index, true);
+        return new(image.Path, view, view, compressed.Length, index, frame.Width, frame.Height, true);
     }
     // 预览和转换走同一编码器；只有预览需要借用 WIC 解码还原出的 BC3 顶层。
-    internal static PhotoPair? Create(Selection input, CancellationToken token, int position = 0, int step = 1)
+    internal static PhotoPair? Create(Selection input, CancellationToken token, int? position)
     {
         var encoder = new PortraitEncoder();
-        for (int i = 0; i < Math.Min(input.Files.Count, 16); i++)
+        // 首次预览允许从前几张里挑可用样图。翻页时只读指定图片，避免把缺图误显示成相邻页。
+        for (int i = 0; i < Math.Min(input.Files.Count, position.HasValue ? 1 : 16); i++)
         {
-            int index = (position + input.Files.Count + step * i) % input.Files.Count;
+            int index = position ?? i;
             var item = input.Files[index];
             token.ThrowIfCancellationRequested();
             try
@@ -32,7 +34,7 @@ internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Conve
                 token.ThrowIfCancellationRequested();
                 if (!original.IsFrozen) original.Freeze();
                 var converted = Decode(result, original.PixelWidth, original.PixelHeight);
-                return new(item.Path, original, converted, result.Payload.Length, index);
+                return new(item.Path, original, converted, result.Payload.Length, index, result.Width, result.Height);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or
                 BadImageException or FormatException or NotSupportedException or COMException)
@@ -50,10 +52,7 @@ internal record PhotoPair(string Path, BitmapSource Original, BitmapSource Conve
             BitmapCacheOption.OnLoad).Frames[0];
         if (decoded.Format != PixelFormats.Bgra32)
             decoded = new FormatConvertedBitmap(decoded, PixelFormats.Bgra32, null, 0);
-        int w = decoded.PixelWidth, h = decoded.PixelHeight;
-        var pixels = new byte[checked(w * h * 4)];
-        decoded.CopyPixels(pixels, w * 4, 0);
-        return Bitmap(w, h, pixels);
+        return decoded;
     }
 
     private static BitmapSource Bitmap(int width, int height, byte[] pixels)

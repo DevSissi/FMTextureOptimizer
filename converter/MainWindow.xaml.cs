@@ -17,6 +17,8 @@ public partial class MainWindow : Window
     private UiSettings settings = new();
     private string? graphics;
     private bool pathChosen, converting, closing, updating;
+    private bool manualOutput, automaticOutput;
+    private int pathRevision;
     private string notes = "";
     private string? checkedDirectory;
     private string[] leftovers = [];
@@ -26,7 +28,8 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         PrepareWindow();
-        ModeBox.SelectedIndex = 0;
+        VersionLabel.Text = typeof(MainWindow).Assembly.GetName().Version!.ToString(3);
+        SwitchMode(JobMode.Separate);
         Loaded += Ready;
     }
 
@@ -36,6 +39,7 @@ public partial class MainWindow : Window
         try
         {
             settings = UiSettings.Load();
+            LowMemory.IsChecked = settings.LowMemory;
             graphics = await Task.Run(GraphicsFolder.Detect);
             if (pathChosen || closing || !IsLoaded) return;
             if (settings.Source.Length != 0) SetPath(settings.Source);
@@ -97,7 +101,7 @@ public partial class MainWindow : Window
             ImageMemoryException => "请关闭占用内存较多的程序。若单独转换这张图片仍失败，请在可用内存更多的电脑上转换。",
             OutOfMemoryException => "内存不足。请关闭占用内存较多的程序，或减少一次处理的内容。",
             PackConflictException => "当前目录同时有新旧纹理包，请先将其中一份移到其他位置。",
-            JobReplacementException => "已有图包的原图或 XML 不完整。请另存为新文件，或选择“合并到已有 BIN”保留旧图。",
+            JobReplacementException => "已有图包的原图或 XML 不完整。请另存为新文件，或选择“追加到已有 BIN”保留旧图。",
             MissingOriginalException => "缺少原图或 XML，无法恢复原版。请从备份补回原件后重新扫描。",
             DirectoryNotFoundException => "找不到这个文件夹，请检查路径。",
             UnauthorizedAccessException => "无法访问文件夹或其中的文件，请检查读写权限。",
@@ -119,6 +123,7 @@ public partial class MainWindow : Window
             info = "请先查看输出目录，无需重复转换。";
         }
         else if (job != null) info += Unpublished(job);
+        if (job != null) details = InterruptedDetails(job, details);
         State(title, info, error: true, details: details);
         return cause;
     }
@@ -134,7 +139,8 @@ public partial class MainWindow : Window
         Phase.Mapping => "整理映射",
         Phase.Indexing => "写入索引",
         Phase.Merging => "合并纹理包",
-        Phase.Verifying or Phase.CheckingOriginals => "校验纹理包",
+        Phase.Verifying => "校验纹理包",
+        Phase.CheckingOriginals => "核验原件",
         Phase.Restoring => "核对原件",
         Phase.DeletingOriginals => "正在删除原图",
         Phase.Publishing => "保存纹理包",
@@ -160,26 +166,28 @@ public partial class MainWindow : Window
         Body.IsEnabled = !converting && dialog == null;
         CancelButton.Visibility = Visible(running);
         CancelButton.IsEnabled = running && !active!.IsCancellationRequested;
-        ConvertButton.Visibility = Visible(!running && !managing);
+        ConvertButton.Visibility = Visible(!running);
         ConvertButton.IsEnabled = !running && CanPlan;
-        BackButton.Visibility = Visible(!running && managing);
-        RestoreButton.Visibility = Visible(!running && installed.Any(p => p.Enabled));
+        ConversionTotals.Visibility = Visible(!managing);
+        ManageSummary.Visibility = Visible(managing && !running);
+        RestoreButton.Visibility = Visible(!running && managing);
+        RestoreButton.IsEnabled = installed.Any(p => p.Enabled);
         DeleteOriginalsButton.Visibility = Visible(!running && !managing && UsesFolders && folders.Length > 0 &&
             (installed.Any(p => p.Enabled && p.Valid) || Directory.Exists(OutputPath.Text)));
-        OpenButton.Content = managing ? "打开图包目录" : "打开输出目录";
         string? directory = running ? null : OpenDirectory;
-        OpenButton.Visibility = Visible(Directory.Exists(directory));
+        OpenButton.Visibility = Visible(!managing && Directory.Exists(directory));
         if (!Paths.Equals(checkedDirectory, directory)) _ = CheckLeftovers(directory);
         PlanButton.IsEnabled = !running && CanPlan;
+        PlanButton.Visibility = Visible(!running && !managing);
         RefreshButton.IsEnabled = !string.IsNullOrWhiteSpace(SourceFolder.Text);
-        ManageButton.IsEnabled = !running && (selection != null || extras.Count != 0);
+        ManageButton.IsEnabled = ConvertTab.IsEnabled = !running;
         ModeRow.IsEnabled = !running;
         ChildrenButton.IsEnabled = !running;
         SettingsButton.IsEnabled = !running;
     }
 
     // 扫描允许输入新路径。写入、核验和管理操作从开始到最后一次刷新都使用同一份选择。
-    private async Task<(OutOfMemoryException? Error, int Images)> Run(string label,
+    private async Task<(Exception? Error, JobStatus? Status)> Run(string label,
         Func<CancellationToken, IProgress<JobProgress>, Task> action)
     {
         if (active != null || dialog != null || closing) return default;
@@ -191,15 +199,14 @@ public partial class MainWindow : Window
         try { await action(current.Token, Updates(current)); }
         catch (OperationCanceledException) when (current.IsCancellationRequested)
         {
-            State("操作已取消", job == null ? "" : Unpublished(job));
+            State("操作已取消", job == null ? "" : Unpublished(job),
+                details: job == null ? "" : InterruptedDetails(job, ""));
         }
         catch (Exception error)
         {
             var cause = ShowFailure(error, label + "未完成");
-            // 只有确认未发布且原包状态明确时，才允许用户直接重新准备这一批。
-            if (cause is OutOfMemoryException memory && !current.IsCancellationRequested &&
-                job is { Published: false, UncertainOutputs.Count: 0 })
-                return (memory, job.Progress is { Phase: Phase.Encoding } progress ? progress.Total : 0);
+            if (job is { Published: false } && !current.IsCancellationRequested)
+                return (cause, job);
         }
         finally
         {
@@ -245,6 +252,67 @@ public partial class MainWindow : Window
 
     private string? OpenDirectory => managing ? CurrentPack?.Directory : OutputDirectory;
 
+    private void ChangeLowMemory(object sender, RoutedEventArgs e)
+    {
+        settings = settings with { LowMemory = LowMemory.IsChecked == true };
+        try { settings.Save(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            State("当前选项已生效", "无法保存到下次启动。", error: true, details: error.Message);
+        }
+    }
+
+    private void ChooseOutput(object sender, RoutedEventArgs e)
+    {
+        var picker = new OpenFolderDialog { Title = "选择 BIN 输出位置", InitialDirectory = OutputDirectory };
+        if (picker.ShowDialog(this) != true) return;
+        manualOutput = true;
+        OutputPath.Text = picker.FolderName;
+    }
+
+    private void AutomaticOutput(object sender, RoutedEventArgs e)
+    {
+        manualOutput = false;
+        automaticOutput = true;
+        updating = true;
+        OutputPath.Text = selection != null ? DefaultDirectory(selection) :
+            graphics != null ? PackLayout.Current.At(graphics) : CurrentPack?.Directory ?? "";
+        updating = false;
+        RefreshOutputDirectory();
+    }
+
+    private void OutputChanged(object sender, TextChangedEventArgs e)
+    {
+        if (!IsInitialized || updating) return;
+        manualOutput = true;
+        RefreshOutputDirectory();
+    }
+
+    private async void RefreshOutputDirectory()
+    {
+        int revision = ++pathRevision;
+        UpdateOutput();
+        if (active != null || !Path.IsPathFullyQualified(OutputDirectory)) return;
+        string output = OutputDirectory;
+        try
+        {
+            await Task.Delay(300);
+            if (revision != pathRevision || active != null || closing) return;
+            var input = selection;
+            var external = addedPacks.ToArray();
+            var contents = await Task.Run(() => ReadPacks(input, output, CancellationToken.None, external));
+            if (revision != pathRevision || active != null || closing || selection != input || !Paths.Equals(output, OutputDirectory)) return;
+            installed = contents.Installed;
+            extras.Clear();
+            extras.AddRange(contents.Others);
+            ListPacks(refreshPreview: false);
+        }
+        catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException or OutOfMemoryException)
+        {
+            if (revision == pathRevision && active == null && !closing) ShowFailure(error, "无法读取输出位置");
+        }
+    }
+
     private async Task CheckLeftovers(string? directory)
     {
         checkedDirectory = directory;
@@ -286,21 +354,40 @@ public partial class MainWindow : Window
         dialog = pending;
         var previousFocus = Keyboard.FocusedElement;
         Body.IsEnabled = Footer.IsEnabled = StatusPanel.IsEnabled = false;
-        DialogTitle.Text = heading;
-        DialogBody.Text = body;
-        DialogBody.Visibility = Visible(body.Length > 0);
-        DialogReject.Visibility = Visible(action != null);
-        DialogAccept.Content = editor == MemoryActions ? "返回调整" : action ?? "关闭";
-        DialogAccept.SetResourceReference(Control.BackgroundProperty, destructive ? "Alert" : "Accent");
-        Details.Text = details;
-        Details.Visibility = Visible(details.Length > 0);
-        Details.ScrollToHome();
+        bool recovery = editor == MemoryActions;
+        StandardDialog.Visibility = Visible(!recovery);
+        if (recovery)
+        {
+            RecoveryTitle.Text = heading;
+            RecoverySummary.Text = body;
+            RecoveryDetails.Text = details;
+            RecoveryDetails.Visibility = Visibility.Collapsed;
+            RecoveryMore.Content = "查看处理明细";
+        }
+        else
+        {
+            DialogTitle.Text = heading;
+            DialogBody.Text = body;
+            DialogBody.Visibility = Visible(body.Length > 0);
+            DialogReject.Visibility = Visible(action != null);
+            DialogAccept.Content = action ?? "关闭";
+            DialogAccept.SetResourceReference(Control.BackgroundProperty, destructive ? "Alert" : "Fill");
+            Details.Text = details;
+            Details.Visibility = Visible(details.Length > 0);
+            Details.ScrollToHome();
+        }
         if (editor != null) editor.Visibility = Visibility.Visible;
         Reveal(DialogOverlay);
-        (action == null ? DialogAccept : DialogReject).Focus();
+        (recovery ? RecoveryBack : action == null ? DialogAccept : DialogReject).Focus();
         bool result = await pending.Task;
         DialogOverlay.Visibility = Visibility.Collapsed;
         if (editor != null) editor.Visibility = Visibility.Collapsed;
+        if (recovery)
+        {
+            RecoveryOutputs.ItemsSource = null;
+            RecoveryDetails.Clear();
+            StandardDialog.Visibility = Visibility.Visible;
+        }
         Footer.IsEnabled = StatusPanel.IsEnabled = true;
         Body.IsEnabled = !converting;
         dialog = null;
@@ -324,7 +411,6 @@ public partial class MainWindow : Window
         DefaultSource.Text = settings.Source;
         DefaultOutput.Text = settings.Output;
         DefaultAll.IsChecked = settings.SelectAll;
-        LowMemory.IsChecked = settings.LowMemory;
         if (!await Ask("设置", "", "保存", editor: Options)) return;
         try
         {
@@ -337,7 +423,8 @@ public partial class MainWindow : Window
                 DefaultAll.IsChecked == true, LowMemory.IsChecked == true);
             next.Save();
             settings = next;
-            State("设置已保存", "内存设置在下次转换时生效。重新打开文件夹后应用目录和勾选设置。");
+            automaticOutput = false;
+            State("设置已保存", "重新打开文件夹后应用目录和勾选设置。");
             if (selection == null && settings.Source.Length > 0) SetPath(settings.Source);
         }
         catch (Exception error) { ShowFailure(error, "设置未保存"); }

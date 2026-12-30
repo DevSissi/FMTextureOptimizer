@@ -198,7 +198,7 @@ internal static partial class PackManagement
         return folder;
     }
 
-    /// <summary>移出加载范围，返回可供用户手动取回的位置。移除补充包时不改动主包。</summary>
+    /// <summary>移出加载范围，返回取回位置。移除补充包时不改动主包。</summary>
     internal static string Remove(PackInfo pack)
     {
         pack.RequireCurrent();
@@ -215,6 +215,24 @@ internal static partial class PackManagement
         if (Path.Exists(destination)) destination = Path.Combine(folder, $"{Guid.NewGuid():N}-{pack.Name}.removed");
         File.Move(pack.FilePath, destination);
         return destination;
+    }
+
+    internal static string? RetrievalTarget(string path)
+    {
+        string? folder = Path.GetDirectoryName(path);
+        if (!Names.Equals(Path.GetFileName(folder), "Removed") ||
+            !path.EndsWith(".bin.removed", StringComparison.OrdinalIgnoreCase)) return null;
+        // 同名移出时会加随机前缀，不能猜测原名。1.x 的数据文件必须与索引一起手动移回。
+        return Path.Combine(Path.GetDirectoryName(folder!)!, Path.GetFileNameWithoutExtension(path));
+    }
+
+    internal static void Retrieve(PackPart part, CancellationToken token, IProgress<JobProgress>? progress)
+    {
+        string target = RetrievalTarget(part.Path) ?? throw new InvalidDataException("Expected a removed BIN file.");
+        VerifyStaged(part.Path, token, progress);
+        token.ThrowIfCancellationRequested();
+        if (PackPart.Read(part.Path) != part) throw new IOException($"Removed pack changed: {part.Path}");
+        File.Move(part.Path, target);
     }
 
     private static void EnsureFolder(string path)

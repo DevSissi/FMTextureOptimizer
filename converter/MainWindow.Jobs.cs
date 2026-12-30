@@ -8,6 +8,8 @@ namespace FMTextureOptimizer.Converter;
 
 public partial class MainWindow
 {
+    private const string MergeNotice = "合并序号越大，优先级越高。未列为替换目标的输入包会保留。";
+
     private async void ViewPlan(object sender, RoutedEventArgs e)
     {
         if (!CanPlan) return;
@@ -17,7 +19,7 @@ public partial class MainWindow
             var plan = await Task.Run(() => PackJobs.Plan(request), token);
             token.ThrowIfCancellationRequested();
             State("");
-            await Ask("输出清单", Scope(plan), details: Describe(plan));
+            await Ask("输出清单", Scope(plan), details: Describe(plan, request.Source));
         });
     }
 
@@ -28,25 +30,25 @@ public partial class MainWindow
         return $"共 {plan.Outputs.Length:N0} 份 BIN，{change}。" + (plan.Mode switch
         {
             JobMode.Append => "新图优先，合并前可查看覆盖统计。",
-            JobMode.Merge => "下方输入包优先，未列为替换目标的输入包会保留。",
+            JobMode.Merge => MergeNotice,
             JobMode.Migrate => "旧版文件会保留。",
             _ => "原图和 XML 保留在原处。"
         });
     }
 
-    private static string Describe(JobPlan plan)
+    private static string Describe(JobPlan plan, Selection? source)
     {
         var text = new StringBuilder();
         var first = plan.Outputs[0];
-        if (plan.LowMemory && first.Source != null) text.AppendLine("本次转换使用低内存模式。");
+        if (plan.LowMemory && source != null) text.AppendLine("本次转换使用低内存模式。");
         text.AppendLine("输出位置  " + Path.GetDirectoryName(first.Destination));
-        if (first.Source is { VirtualRoot: false } root) text.AppendLine("原图目录  " + root.Root);
+        if (source is { VirtualRoot: false }) text.AppendLine("原图目录  " + source.Root);
         text.AppendLine();
         foreach (var output in plan.Outputs)
         {
             text.AppendLine((output.Replaces ? "替换  " : "新建  ") + Path.GetFileName(output.Destination));
             foreach (var pack in output.Packs) text.AppendLine("  图包  " + pack);
-            if (output.Source is { } source)
+            if (source != null)
             {
                 foreach (string folder in output.Folders)
                 {
@@ -98,18 +100,18 @@ public partial class MainWindow
 
     private async void Start(object sender, RoutedEventArgs e)
     {
-        bool lowMemory = settings.LowMemory;
+        bool lowMemory = LowMemory.IsChecked == true;
         while (CanPlan && active == null && dialog == null && !closing)
         {
             if (Program.GameRunning() &&
                 !await Ask("FM27 正在运行", "建议先退出游戏，避免文件占用。", "仍要继续")) return;
 
-            var (failure, images) = await ConvertPacks(lowMemory);
-            if (failure == null || mode is not (JobMode.New or JobMode.Separate)) return;
-            // 合成时各目录可以一起编码，分包时则只看当前输出实际处理的图片数。
-            var choice = await OfferMemoryActions(failure, lowMemory || failure is ImageMemoryException && images <= 1);
+            var (failure, status) = await ConvertPacks(lowMemory);
+            if (failure == null || status == null || !UsesFolders || closing) return;
+            if (failure is not OutOfMemoryException && status.Outputs.Count < 2) return;
+            var choice = await OfferRecovery(failure, status, lowMemory);
             if (choice == null) return;
-            lowMemory = choice == RetryLowMemory || settings.LowMemory;
+            lowMemory = choice == RetryLowMemory || LowMemory.IsChecked == true;
         }
     }
 
@@ -120,39 +122,149 @@ public partial class MainWindow
         if (dialog?.TrySetResult(true) == true) retryChoice = (Button)sender;
     }
 
-    private async Task<Button?> OfferMemoryActions(OutOfMemoryException error, bool hideRetry)
+    private void ToggleRecoveryDetails(object sender, RoutedEventArgs e)
     {
-        var parent = folders.Length == 1 ? roots.SelectMany(node => node.Selected()).SingleOrDefault() : null;
-        bool splitChildren = parent is { Checked: true, CanSplit: true };
-        var image = error as ImageMemoryException;
-        bool split = image == null && (splitChildren || mode == JobMode.New && folders.Length > 1);
-        RetrySeparate.Content = splitChildren ? "按下一级目录分包" : "按目录分别生成";
-        RetrySeparate.Visibility = Visible(split);
-        RetryLowMemory.Visibility = Visible(!hideRetry);
-        OpenImageFolder.Visibility = Visible(image != null);
-        OpenImageFolder.Tag = image == null ? null : Path.GetDirectoryName(image.Path);
+        bool show = RecoveryDetails.Visibility != Visibility.Visible;
+        RecoveryDetails.Visibility = Visible(show);
+        RecoveryMore.Content = show ? "收起处理明细" : "查看处理明细";
+        if (show) RecoveryDetails.ScrollToHome();
+    }
 
-        string message = ResultText.Text;
-        if (image == null && (splitChildren || folders.Length > 1))
-            message += "\n\n要逐个生成 BIN，可在目录树里右键点击目录，选“仅选择此目录”。";
-        if (!hideRetry) message += "\n低内存模式仅用于这次重试，不会更改设置。";
+    private static string OutputState(JobOutputState state) => state switch
+    {
+        JobOutputState.Pending => "等待处理",
+        JobOutputState.Preparing => "准备中断",
+        JobOutputState.Prepared => "已准备，未保存",
+        JobOutputState.Staged => "仅暂存，未保存",
+        JobOutputState.Skipped => "没有可用图片，已跳过",
+        JobOutputState.Failed => "处理失败",
+        JobOutputState.Cancelled => "已取消",
+        JobOutputState.Committed => "已保存",
+        JobOutputState.RolledBack => "已回滚",
+        JobOutputState.Uncertain => "待核对",
+        _ => throw new ArgumentOutOfRangeException(nameof(state))
+    };
+
+    private static string InterruptedDetails(JobStatus status, string details)
+    {
+        var text = new StringBuilder(details);
+        if (details.Length > 0) text.AppendLine().AppendLine();
+        foreach (var (path, output) in status.Outputs)
+            text.AppendLine($"{OutputState(output.State)}  {path}");
+        return text.ToString().TrimEnd();
+    }
+
+    private void RecoveryProgress(JobStatus status, bool showSteps, bool memory)
+    {
+        int current = status.Progress?.Phase switch
+        {
+            Phase.Encoding => 0,
+            Phase.Mapping => 1,
+            Phase.Indexing => 2,
+            Phase.Verifying or Phase.Publishing => 3,
+            _ => -1
+        };
+        RecoverySteps.Visibility = Visible(showSteps && current >= 0);
+        string[] labels = ["图片处理", "整理映射", "写入索引", "校验保存"];
+        RecoverySteps.ItemsSource = labels.Select((label, i) => new
+        {
+            Label = label, Mark = i < current ? "✓" : i == current ? "!" : (i + 1).ToString(),
+            First = i == 0, Last = i == labels.Length - 1, Done = i < current, Failed = i == current
+        });
+
+        RecoveryOutputs.Visibility = Visible(status.Outputs.Count > 1);
+        RecoveryOutputs.ItemsSource = status.Outputs.Select(item => new
+        {
+            Path = item.Key, Name = Path.GetFileName(item.Key), Count = $"已选 {item.Value.Count:N0} 张",
+            Status = memory && item.Value.State == JobOutputState.Failed ? "内存不足" : OutputState(item.Value.State),
+            Failed = item.Value.State is JobOutputState.Failed or JobOutputState.Uncertain,
+            Saved = item.Value.State == JobOutputState.Committed
+        });
+    }
+
+    private async Task<Button?> OfferRecovery(Exception error, JobStatus status, bool lowMemory)
+    {
+        var progress = status.Progress;
+        bool multiple = status.Outputs.Count > 1;
+        string name = Path.GetFileName(status.CurrentOutput ?? (multiple ? null : status.Outputs.Keys.Single())) ?? "";
+        bool memory = error is OutOfMemoryException;
+        var image = error as ImageMemoryException;
+        bool uncertain = status.UncertainOutputs.Count > 0 || status.Outputs.Values.Any(item =>
+            item.State is JobOutputState.Uncertain or JobOutputState.Committed);
+        bool retry = memory && mode is (JobMode.New or JobMode.Separate) && !status.Published && !uncertain;
+        if (image != null)
+        {
+            RecoveryPath.Text = Path.GetFullPath(image.Path);
+            RecoverySize.Text = image.Width > 0 && image.Height > 0 ? $"{image.Width:N0} × {image.Height:N0} px" : "未能读取图片尺寸";
+            RecoveryImageNote.Text = uncertain ? "原图未改动。请核对图包和备份。" : $"原图未改动，{name} 未保存。";
+            OpenImageFolder.Tag = Path.GetDirectoryName(RecoveryPath.Text);
+        }
+        string title = StatusText.Text, message = ResultText.Text;
+        if (!uncertain && memory)
+        {
+            title = multiple ? $"分包中断，{status.Outputs.Count:N0} 个目标均未保存" :
+                image != null ? "转换图片时内存不足" : $"内存不足，未能生成 {name}";
+            string context = multiple ? name + " " : "";
+            if (image != null)
+            {
+                message = $"{context}已处理 {image.Processed:N0} 张图片，转换这张图片时内存不足。分包无法降低单张图片的内存占用。";
+            }
+            else
+            {
+                string stage = progress == null ? "准备图包" : progress.Phase == Phase.Mapping ? "整理 XML 映射" : PhaseName(progress.Phase);
+                if (progress is { Phase: Phase.Mapping or Phase.Indexing })
+                    context += $"已处理 {progress.Current:N0} 张图片，";
+                message = $"{context}{stage}时内存不足。原图未改动。{Unpublished(status)}";
+            }
+            if (multiple) message += "分包全部校验后才一起保存。重试会重新处理整批。";
+            if (status.RetainedFiles.Count > 0) message += "留有临时文件或备份，请查看明细。";
+        }
+        RecoveryProgress(status, !multiple && image == null, memory);
+        RecoveryImage.Visibility = Visible(image != null);
+        OpenImageFolder.Visibility = Visible(image != null);
+
+        // 分包各自编码。只有失败包本身有多张图片时，降低并发才可能缓解该图片的内存压力。
+        RetryLowMemory.Visibility = Visible(retry && !lowMemory &&
+            (image == null || progress is { Phase: Phase.Encoding, Total: > 1 }));
+        RetryHint.Text = multiple ? "保留勾选和输出位置，仅本次逐张处理，画质不变。" :
+            $"仍生成 {name}，保留勾选和输出位置。仅本次逐张处理，画质不变。";
+
+        UiFolder? parent = null;
+        RetrySeparate.Visibility = Visibility.Collapsed;
+        if (retry && image == null)
+        {
+            if (outputGroups.Length == 1)
+                parent = roots.SelectMany(node => node.DescendantsAndSelf())
+                    .FirstOrDefault(node => node.Key == outputGroups[0].Key && node.CanSplit);
+            if (parent != null || mode == JobMode.New && outputGroups.Length > 1)
+            {
+                var groups = parent == null ? outputGroups : UiFolder.OutputGroups(roots, parent);
+                var names = SplitNames(groups);
+                string sample = string.Join("、", names.Take(3));
+                if (names.Length > 3) sample += $" 等 {names.Length:N0} 个文件";
+                SplitTitle.Text = parent == null ? "按目录分别生成" : "按下一级目录分包";
+                SplitHint.Text = $"改为 {sample}。先核对清单，再写入。";
+                RetrySeparate.Visibility = Visibility.Visible;
+            }
+            else if (multiple) message += "也可返回目录树，点“仅选”逐个转换。";
+        }
         retryChoice = null;
-        if (!await Ask(StatusText.Text, message, details: notes, editor: MemoryActions)) return null;
+        if (!await Ask(title, message, details: notes, editor: MemoryActions)) return null;
         if (retryChoice == RetrySeparate)
         {
-            if (splitChildren) SplitFolder(parent!);
+            if (parent != null) SplitFolder(parent);
             else SwitchMode(JobMode.Separate);
         }
         return retryChoice;
     }
 
-    private Task<(OutOfMemoryException? Error, int Images)> ConvertPacks(bool lowMemory) =>
-        Run(UsesFolders ? "转换图包" : "处理图包", async (token, progress) =>
+    private Task<(Exception? Error, JobStatus? Status)> ConvertPacks(bool lowMemory) =>
+        Run("正在准备图包", async (token, progress) =>
         {
             var request = Request() with { LowMemory = lowMemory };
             var plan = await Task.Run(() => PackJobs.Plan(request), token);
             token.ThrowIfCancellationRequested();
-            string scope = Describe(plan);
+            string scope = Describe(plan, request.Source);
             if (UsesFolders && !await Ask("确认转换范围", Scope(plan), "开始转换", scope))
             {
                 State("转换已取消", "没有写入任何图包。");
@@ -180,7 +292,7 @@ public partial class MainWindow
                 string heading = skipped > 0 ? $"跳过 {skipped:N0} 张图片并继续？" :
                     mode == JobMode.Migrate ? "确认迁移图包" : "确认永久合并";
                 string body = $"预计写入 {completed.Length:N0} 份图包，共 {Size(total)}。";
-                if (mode == JobMode.Merge) body += "下方输入包优先，未列为替换目标的输入包会保留。";
+                if (mode == JobMode.Merge) body += MergeNotice;
                 if (mode == JobMode.Migrate) body += "原有 1.x 文件会保留。";
                 else if (merge) body += "同一资源已被替换且不再使用的旧图将从成品移除。";
                 if (skipped > 0) body += "请检查跳过的图片，取消可保留原包。";
@@ -201,9 +313,11 @@ public partial class MainWindow
                 result + "重启 FM27 后加载已安装的图包。", skipped > 0 ? $"跳过 {skipped:N0} 张" : "", details: details);
         });
 
-    private async void DeleteOriginals(object sender, RoutedEventArgs e)
+    private async void DeleteOriginals(object sender, RoutedEventArgs e) => await DeleteScope(folders);
+
+    private async Task DeleteScope(string[] keys)
     {
-        if (selection == null || !UsesFolders || folders.Length == 0 || active != null || dialog != null) return;
+        if (selection == null || !UsesFolders || keys.Length == 0 || active != null || dialog != null) return;
         if (Program.GameRunning())
         {
             await Ask("请先退出 FM27", "游戏正在运行，原图保持不变。");
@@ -217,10 +331,10 @@ public partial class MainWindow
             if (!Path.IsPathFullyQualified(output)) throw new ArgumentException($"Expected an absolute output path: {output}");
             string? directory = !source.VirtualRoot && Paths.Equals(source.Destination, output) ? null : output;
             using var originals = new OriginalImages();
-            State("校验纹理包", "正在核对勾选范围内的原图。旧版图包需逐张核对纹理，可能较慢。", busy: true);
+            State("校验纹理包", "正在核对原图。旧版图包需逐张核对纹理，可能较慢。", busy: true);
             int imageCount = await Task.Run(() =>
             {
-                var input = PackJobs.Filter(source, folders);
+                var input = PackJobs.Filter(source, keys);
                 originals.Prepare(input, token, progress, directory);
                 return input.Files.Count;
             });
