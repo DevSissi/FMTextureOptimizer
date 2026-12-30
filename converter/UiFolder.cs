@@ -9,7 +9,7 @@ internal sealed class UiFolder(string key, string label, int count, long bytes) 
     internal string Key => key;
     internal int Count => count;
     internal long Bytes => bytes;
-    public string Label => label;
+    public string Label => parent == null && Key.Contains('/') ? Key : label;
     public string Id => "Group." + Key;
     public bool Enabled => count != 0;
     public string Quantity => $"{count:N0} 张";
@@ -48,11 +48,11 @@ internal sealed class UiFolder(string key, string label, int count, long bytes) 
         foreach (var item in folders.Values)
         {
             int separator = item.Key.LastIndexOf('/');
-            if (separator < 0) root.Add(item);
+            if (separator < 0 || !folders.TryGetValue(item.Key[..separator], out var parent)) root.Add(item);
             else
             {
-                item.parent = folders[item.Key[..separator]];
-                item.parent.Children.Add(item);
+                item.parent = parent;
+                parent.Children.Add(item);
             }
         }
 

@@ -18,10 +18,8 @@ internal static partial class PackManagement
         FileInfo Original(string relative)
         {
             if (roots == null) return new FileInfo(Path.GetFullPath(relative, root));
-            int slash = relative.IndexOf('/');
-            if (slash <= 0 || !roots.TryGetValue(relative[..slash], out string? directory))
-                throw new MissingOriginalException(relative);
-            return new FileInfo(Path.GetFullPath(relative[(slash + 1)..], directory));
+            var (directory, name) = TextureMappings.ResolveRoot(roots, relative) ?? throw new MissingOriginalException(relative);
+            return new FileInfo(Path.GetFullPath(name, directory));
         }
 
         void Report(string path)

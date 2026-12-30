@@ -297,7 +297,8 @@ public partial class MainWindow
     private static string FolderPath(Selection source, string folder)
     {
         if (source.Roots == null) return Path.Combine(source.Root, folder);
-        int slash = folder.IndexOf('/');
-        return slash < 0 ? source.Roots[folder] : source.Roots[folder[..slash]] + folder[slash..];
+        var (directory, relative) = TextureMappings.ResolveRoot(source.Roots, folder + "/") ??
+            throw new MissingOriginalException(folder);
+        return relative.Length == 0 ? directory : directory + "/" + relative.TrimEnd('/');
     }
 }

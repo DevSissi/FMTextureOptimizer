@@ -29,7 +29,16 @@ internal static class TextureMappings
         File.Exists(Path.Combine(directory, "comp_id_list.xml")) ||
         File.Exists(Path.Combine(directory, "club_id_list.xml"));
 
-    /// <summary>按 FM 扫描顺序追加旧表未收录的配置。跨盘选择时，roots 将首级逻辑目录映射到实际目录。</summary>
+    /// <summary>按完整路径段匹配最长的选中根。目录传入末尾带斜杠的相对路径，未选中的上级没有对应来源。</summary>
+    internal static (string Root, string Relative)? ResolveRoot(IReadOnlyDictionary<string, string> roots, string path)
+    {
+        for (int split = path.LastIndexOf('/'); split > 0; split = path.LastIndexOf('/', split - 1))
+            if (roots.TryGetValue(path[..split], out string directory))
+                return (directory, path[(split + 1)..]);
+        return null;
+    }
+
+    /// <summary>按 FM 扫描顺序追加旧表未收录的配置。跨目录选择时，roots 将逻辑目录映射到实际目录。</summary>
     internal static void ReadXml(string root, IReadOnlyList<BinImage> images, List<BinConfig> configs,
         List<BinMapping> mappings, CancellationToken token, IReadOnlyDictionary<string, string> roots = null)
     {
@@ -47,7 +56,10 @@ internal static class TextureMappings
                 stems[stem] = i;
             string folder = name[..(name.LastIndexOf('/') + 1)];
             while (folder.Length > 0 && folders.Add(folder))
+            {
+                if (roots?.ContainsKey(folder[..^1]) == true) break;
                 folder = folder[..(folder.LastIndexOf('/', folder.Length - 2) + 1)];
+            }
         }
         if (roots == null) folders.Add("");
         foreach (var config in configs) folders.Remove(config.Path[..(config.Path.LastIndexOf('/') + 1)]);
@@ -55,9 +67,10 @@ internal static class TextureMappings
         foreach (string folder in folders.OrderBy(f => f, Comparer<string>.Create(CompareFolders)))
         {
             token.ThrowIfCancellationRequested();
-            int split = folder.IndexOf('/');
-            string physical = roots == null ? Path.Combine(root, folder)
-                : Path.Combine(roots[folder[..split]], folder[(split + 1)..]);
+            string physical;
+            if (roots == null) physical = Path.Combine(root, folder);
+            else if (ResolveRoot(roots, folder) is { } source) physical = Path.Combine(source.Root, source.Relative);
+            else throw new InvalidDataException($"Unknown source folder: {folder}");
             string file = Path.Combine(physical, "config.xml");
             if (!File.Exists(file)) continue;
             var stamp = Stamp.Read(file);

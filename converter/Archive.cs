@@ -71,14 +71,39 @@ internal static class Archive
             !Names.Equals(path, other) && path.StartsWith(other, StringComparison.OrdinalIgnoreCase) &&
             (Path.EndsInDirectorySeparator(other) || path[other.Length] == Path.DirectorySeparatorChar))).ToArray();
         if (selected.Length == 1) return Scan(selected[0], token, progress);
-        var roots = new Dictionary<string, string>(Names);
-        foreach (var directory in selected)
+        return ScanTree(Path.GetDirectoryName(selected[0])!, SourceRoots(selected), token, progress);
+    }
+
+    private static Dictionary<string, string> SourceRoots(string[] selected)
+    {
+        var keys = selected.Select(path => Path.GetFileName(path)).ToArray();
+        if (keys.Any(string.IsNullOrEmpty)) throw new InvalidDataException("Select folders below the drive root.");
+        var parents = selected.Select(Directory.GetParent).ToArray();
+        // 只为重名来源补足真实父级。逻辑根不能互为父子，否则按目录勾选可能连带另一个物理来源。
+        for (int depth = 1; ; depth++)
         {
-            string name = Path.GetFileName(directory);
-            if (name.Length == 0 || !roots.TryAdd(name, directory))
-                throw new InvalidDataException($"Source folders need distinct names: {directory}");
+            var roots = new Dictionary<string, string>(Names);
+            var conflicts = new HashSet<string>(Names);
+            for (int i = 0; i < keys.Length; i++)
+                if (!roots.TryAdd(keys[i], selected[i])) conflicts.Add(keys[i]);
+            foreach (var key in roots.Keys)
+                if (TextureMappings.ResolveRoot(roots, key) != null) conflicts.Add(key);
+            if (conflicts.Count == 0) return roots;
+            for (int i = 0; i < keys.Length; i++)
+            {
+                if (!conflicts.Contains(keys[i])) continue;
+                if (parents[i] is { Parent: not null } parent)
+                {
+                    keys[i] = parent.Name + "/" + keys[i];
+                    parents[i] = parent.Parent;
+                    continue;
+                }
+                // 跨卷同路径无法再用父级区分。标识不随选择顺序变化，也不把卷名或共享路径带进图包。
+                string identity = selected[i].ToUpperInvariant() + "\n" + depth;
+                string id = Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(identity)))[..12];
+                keys[i] = $"来源-{id}/{Path.GetFileName(selected[i])}";
+            }
         }
-        return ScanTree(Path.GetDirectoryName(selected[0])!, roots, token, progress);
     }
 
     private static Selection ScanTree(string root, Dictionary<string, string>? roots, CancellationToken token,

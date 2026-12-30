@@ -81,10 +81,11 @@ public partial class MainWindow
     {
         CompactPath.Visibility = Visible(selection != null && !SourceFolder.IsKeyboardFocusWithin);
         CompactOutput.Visibility = Visible(!OutputPath.IsKeyboardFocusWithin);
-        ShortPath.Text = paths.Length > 1 && selection != null
-            ? $"{paths.Length:N0} 个文件夹   " + string.Join("、", paths.Select(path =>
-                selection.VirtualRoot ? Path.GetFileName(path) : Path.GetRelativePath(selection.Root, path)))
-            : Compact(SourceFolder.Text, ShortPath);
+        ShortPath.Text = selection?.Roots is { } sources
+            ? $"{sources.Count:N0} 个文件夹   " + string.Join("、", sources.Keys)
+            : paths.Length > 1 && selection != null
+                ? $"{paths.Length:N0} 个文件夹   " + string.Join("、", paths.Select(path => Path.GetRelativePath(selection.Root, path)))
+                : Compact(SourceFolder.Text, ShortPath);
         ShortOutput.Text = Compact(OutputPath.Text, ShortOutput);
     }
 

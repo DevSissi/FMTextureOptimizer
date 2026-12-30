@@ -69,7 +69,8 @@ internal sealed class OriginalImages : IDisposable
                 progress.Report(new(Phase.CheckingOriginals, matches.Count - 1 - i, matches.Count, item.Path));
                 timer.Restart();
             }
-            string root = input.Roots == null ? input.Root : input.Roots[item.Path[..item.Path.IndexOf('/')]];
+            string root = input.Roots == null ? input.Root :
+                TextureMappings.ResolveRoot(input.Roots, item.Path)?.Root ?? throw new MissingOriginalException(item.Path);
             string path = Path.GetFullPath(item.Source(input.Root));
             try
             {

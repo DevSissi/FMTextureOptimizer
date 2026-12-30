@@ -54,7 +54,9 @@ internal static class PackJobs
 
     internal static string DefaultName(Selection source, string folder)
     {
-        string name = folder == "." ? Path.GetFileName(source.Root) : Path.GetFileName(JobFolders.DirectoryOf(folder));
+        string key = JobFolders.DirectoryOf(folder);
+        string name = folder == "." ? Path.GetFileName(source.Root) :
+            source.Roots?.ContainsKey(key) == true ? key.Replace('/', '-') : Path.GetFileName(key);
         return BinName(string.IsNullOrEmpty(name) ? "Main" : name);
     }
 
@@ -70,7 +72,8 @@ internal static class PackJobs
     internal static string[] NormalizeFolders(Selection source, string[]? folders)
     {
         if (folders == null)
-            return source.Groups.Where(g => !g.Key.Contains('/') && g.TotalCount > 0).Select(g => g.Key).ToArray();
+            return source.Groups.Where(g => g.TotalCount > 0 && (source.Roots?.ContainsKey(g.Key) ?? !g.Key.Contains('/')))
+                .Select(g => g.Key).ToArray();
 
         var groups = source.Groups.ToDictionary(g => g.Key, StringComparer.OrdinalIgnoreCase);
         var names = JobFolders.Normalize(folders);
