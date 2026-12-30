@@ -1,12 +1,12 @@
 # FM Texture Optimizer 游戏插件
 
-适用于 Windows x64 版 FM27 和 BepInEx 6 Unity IL2CPP x64。游戏插件读取 2.0 的单文件 BIN 和旧版图包。需要制作、升级或管理图包时，请使用[配套转换器](../converter/README.md)。
+适用于 Windows x64 版 FM27 和 BepInEx 6 Unity IL2CPP x64。2.1 插件支持在同一 BIN 中混用 BC1 和 BC3 纹理，每张纹理可用 Zstd 或 Crunch 存储。插件也兼容 2.0 单文件 BIN 和 1.x 图包。需要制作、升级或管理图包时，请使用[配套转换器](../converter/README.md)。
 
 ## 安装与检查
 
 1. 退出游戏。首次使用请安装 [BepInEx 6 Unity IL2CPP win-x64](https://builds.bepinex.dev/projects/bepinex_be)，启动游戏到主菜单后退出。
-2. 把 [FMTextureOptimizer.Plugin.zip](https://github.com/DevSissi/FMTextureOptimizer/releases/latest/download/FMTextureOptimizer.Plugin.zip) 解压到 `fm.exe` 所在目录。应能找到 `BepInEx/plugins/FMTextureOptimizer/FMTextureOptimizer.dll` 和同目录下的 `native/libzstd.dll`。旧 FacePackLab 和新版共用插件标识 `fm27.facepacklab`，一次只保留一份。
-3. 把需要启用的 BIN 放在用户资料目录的 `graphics/FMTextureOptimizer/` 下。默认的 `graphics` 在 Windows “文档”下的 `Sports Interactive/Football Manager 27/` 里。每份 2.0 图包只需一个文件。
+2. 先核对版本，2.1 转换器生成的 BIN 需要 2.1 插件。把 [FMTextureOptimizer.Plugin.zip](https://github.com/DevSissi/FMTextureOptimizer/releases/latest/download/FMTextureOptimizer.Plugin.zip) 解压到 `fm.exe` 所在目录。应能找到 `BepInEx/plugins/FMTextureOptimizer/FMTextureOptimizer.dll` 和同目录下的 `native/libzstd.dll`、`native/fmtocrunch.dll`。旧 FacePackLab 和新版共用插件标识 `fm27.facepacklab`，一次只保留一份。
+3. 把需要启用的 BIN 放在用户资料目录的 `graphics/FMTextureOptimizer/` 下。默认的 `graphics` 在 Windows “文档”下的 `Sports Interactive/Football Manager 27/` 里。每份 2.x 图包只需一个文件。
 4. 启动游戏，打开球员或球队页面。在 `BepInEx/LogOutput.log` 搜索 `FM Texture Optimizer`。命中日志只记录前几次。
 
 | 日志关键词 | 含义 |
@@ -23,7 +23,7 @@
 
 ## 图包加载顺序
 
-- 同一目录里，兼容的 1.x 包先加载，然后按文件名升序加载 2.0 的 `.bin` 文件。比较时先忽略大小写，结果相同再区分大小写。建议用等宽数字前缀，例如 `00-主包.bin`、`01-更新.bin`、`02-补充.bin`。后面的包优先。
+- 同一目录里，兼容的 1.x 包先加载，然后按文件名升序加载 2.0 和 2.1 的 `.bin` 文件。比较时先忽略大小写，结果相同再区分大小写。建议用等宽数字前缀，例如 `00-主包.bin`、`01-更新.bin`、`02-补充.bin`。后面的包优先。
 - 原始相对路径和 FM 资源键分别建索引。两份包即便文件名不同，也能为同一个资源提供更新。停用补充包并重启游戏后，同一资源会重新使用仍启用的低优先级包。原包内容不变。
 - 按文件路径查找时，以最近一层图包目录为准。同层优先选择 `FMTextureOptimizer`，没有它才查找旧的 `FacePackLab.cache`。如果有下级独立包，改动上级包不一定影响这些图片。
 - 插件跳过打不开的 BIN，其他同级包仍可用。某张图读取失败时，会继续查找同一请求的其他候选。没有可用纹理时，FM 或转播插件仍可走原来的加载流程。若缺少原图，可能显示默认素材。
@@ -58,6 +58,8 @@ FM27 `27.2.1.2536568` 以往测试中没有为 `graphics/pictures/stadium/<ID>/b
 `Broadcast adapter enabled` 说明某一组接口已接入。`Broadcast hit` 才表示该入口实际从图包取得了纹理，日志会列出方法、包名和相对路径。`Broadcast adapter unavailable` 表示某一组接口未能接入，`Original broadcast fallback` 表示某次请求遇到异常并回退。可据此区分游戏页面和转播画面的加载情况。
 
 ## 实机核对范围
+
+以下是 2.0.0 的实机记录。2.1 新增的 BC1 和 Crunch 纹理不在这次测试范围内。
 
 在只放三份 BIN 的独立目录中，FM27 抽样加载了 586 张纹理，覆盖普通和随机人头像、队徽、赛事图片、2D 和 3D 球衣及门将款式。返回的纹理均可追溯到预期 BIN，完整 mip 链与包内数据一致。另用小包验证了同编号不同类型的查询、更新包优先、撤下更新包后的回退，以及跳过损坏索引和压缩帧。
 
@@ -140,12 +142,21 @@ static bool ReadCrest(long clubUid, Action<Texture2D, TextureInfo> read)
 
 ## 单文件 BIN 格式
 
-2.0 使用 64 位偏移，支持超过 4 GiB 的文件。所有整数用小端序。具体读写规则见 [BinIndex.cs](../shared/BinIndex.cs)、[BinFile.cs](../shared/BinFile.cs) 和 [BinWriter.cs](../shared/BinWriter.cs)。
+2.1 转换器使用格式版本 3，2.0 转换器使用格式版本 2。两者使用 64 位偏移，支持超过 4 GiB 的文件，所有整数用小端序。2.1 转换器可读取两版，合并、拆分或追加后写出的 BIN 都是版本 3。具体读写规则见 [BinIndex.cs](../shared/BinIndex.cs)、[BinFile.cs](../shared/BinFile.cs) 和 [BinWriter.cs](../shared/BinWriter.cs)。
 
 | 顺序 | 内容 |
 | --- | --- |
-| 56 字节文件头 | `FMTOBIN\0`、格式版本 2、`BC3Z`、索引偏移与长度、四张表的记录数、索引和文件头的 CRC-32C |
-| 纹理数据 | 每份纹理是一个独立 Zstd 帧，含 BC3/DXT5 完整 mip 链。多个图片条目可引用同一帧 |
+| 56 字节文件头 | `FMTOBIN\0`、格式版本和标记（版本 3 为 `MIXD`，版本 2 为 `BC3Z`）、索引偏移与长度、四张表的记录数、索引和文件头的 CRC-32C |
+| 纹理数据 | 每份纹理独立压缩，含完整 mip 链。多个图片条目可引用同一帧 |
 | 二进制索引 | 依次是帧、图片、配置和映射表。记录尺寸、偏移、压缩长度、mip 级数、逐帧校验值、相对路径、原件属性、可选的原图摘要、XML 目标和资源类型、编号及款式 |
 
-插件启动时读取文件头和索引，按需随机读取纹理帧并校验，直接解压到 Unity 纹理内存。转换器校验时逐帧解压并核对完整 mip 链的长度。读取过程不生成临时 PNG。
+版本 2 的帧表每条 25 字节，固定使用 BC3 + Zstd。版本 3 在每条记录的 mip 级数之后增加 1 字节，记录 [FrameCodec](../shared/BinModel.cs)。插件打开图包时读取文件头和索引，按需读取、校验和解码指定帧。
+
+| 值 | 编码 | [解码方式](../shared/FrameDecoder.cs) | Unity 纹理 |
+| --- | --- | --- | --- |
+| 0 | `Bc3Zstd` | Zstd 解压 | DXT5 |
+| 1 | `Bc1Zstd` | Zstd 解压后还原重排的颜色分量和索引 | DXT1 |
+| 2 | `Bc1Crunch` | Crunch 转码 | DXT1 |
+| 3 | `Bc3Crunch` | Crunch 转码 | DXT5 |
+
+插件按帧选用 DXT1 或 DXT5，将完整 mip 链写入 Unity 纹理内存，无需临时 PNG。转换器校验时逐帧解码并核对完整 mip 链长度。

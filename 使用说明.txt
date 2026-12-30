@@ -1,7 +1,8 @@
-﻿FM Texture Optimizer 2.0.1
+﻿FM Texture Optimizer 2.1.0
 《足球经理 27》纹理优化器 · Windows x64
 
-已有别人做好的 2.0 图包，只需安装插件，把 .bin 文件放进游戏的图包目录。
+已有别人做好的单文件图包，只需安装插件，把 .bin 文件放进游戏的图包目录。
+2.1 转换器生成的 BIN 需要 2.1 插件。该插件也能读原来的 2.0 和 1.x 图包。
 要转换自己的图片、升级 1.x 图包或管理多个 BIN，再运行转换器。
 
 一、安装游戏插件
@@ -11,9 +12,10 @@
    BepInEx-Unity.IL2CPP-win-x64。解压到 fm.exe 所在目录，启动游戏至主菜单后退出。
 2. 升级前，先把旧的 FacePackLab 或 FMTextureOptimizer 插件目录移出 BepInEx\plugins。
    解压 FMTextureOptimizer.Plugin.zip 到 fm.exe 所在目录，合并 BepInEx 文件夹。
-   其他插件照常保留。装好后应能找到这两个文件。
+   其他插件照常保留。装好后应能找到这三个文件。
    BepInEx\plugins\FMTextureOptimizer\FMTextureOptimizer.dll
    BepInEx\plugins\FMTextureOptimizer\native\libzstd.dll
+   BepInEx\plugins\FMTextureOptimizer\native\fmtocrunch.dll
 3. 找到游戏实际使用的 graphics 文件夹。默认位置在 Windows 的“文档”下。
    文档\Sports Interactive\Football Manager 27\graphics
    如果你在游戏中改过用户资料目录，请用新位置下的 graphics。
@@ -21,7 +23,7 @@
 二、安装现成的 BIN
 
 把 .bin 文件直接放到 graphics\FMTextureOptimizer 里面。没有这个文件夹就新建一个。
-2.0 图包可以单独复制、改名和分享。保留 .bin 后缀，文件名可以用中文。
+2.x 图包可以单独复制、改名和分享。保留 .bin 后缀，文件名可以用中文。
 
    graphics\FMTextureOptimizer\00-头像.bin
    graphics\FMTextureOptimizer\01-头像更新.bin
@@ -41,14 +43,23 @@
    该行和下级的勾选。使用 FMU 皮肤时，请取消勾选 FMU Trophy Links，方便切换皮肤。
 3. 点击目录行可预览，不改变勾选。点文件夹图标可查看原图。支持 PNG、JPG、JPEG、
    JFIF 和静态 WebP。在“画质对照”左右拖动分界线，或点“原尺寸对照”检查小字和
-   透明边缘。BC3 有损，转换后的文件可能更大。
+   透明边缘。
 4. 选输出方式。
    按目录分包       默认每个顶层目录的已选图片放进一份同名 BIN。
    合成一个 BIN     把多个目录的已选图片放进同一个文件，例如 Main.bin。
    追加到已有 BIN   勾选补充图，再选“目标 BIN”。输出与目标同名同位置时会替换旧包。
-5. 查看每一行的“写入文件”和下方的“输出清单”。点“编辑文件名”可以改名。
-   点“核对清单”检查来源、文件名和替换范围，再开始转换。图片进度到 100% 后，
+5. 在输出区选压缩模式。两种模式都保留原图分辨率，追加时只影响新图。
+   性能优先（默认）  优先考虑解码速度。城市、球场等 JPG 转完可能比原图大。
+   空间优先          尝试减小图包体积，转换可能更慢，细节损失可能更多。
+   图片宽或高超过 4096 像素时，这张图自动按“性能优先”处理。
+6. 输出区默认只提示预计变化方向。点“抽样测试”可比较两种模式的预计体积和本机
+   解码耗时。测试不写入图包，耗时不含游戏读盘和画面显示。追加时只估算新图。
+7. 查看每一行的“写入文件”和下方的“输出清单”。点“编辑文件名”可以改名。
+   点“核对清单”，逐份查看新建或替换的 BIN 及来源，再开始转换。图片进度到 100% 后，
    程序还要整理映射、写入索引、校验并保存纹理包。等提示完成后再启动游戏。
+
+转换会保留原图和 XML。即使预计图包比原图小，也要留出存放新包的空间。
+已打包的图片在合并时保留原来的编码。要更换压缩模式，请从原图重新转换。
 
 怎样把一个子目录拆出来
 
