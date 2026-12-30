@@ -5,56 +5,108 @@ using AssetMappings = SI.Addressables.MappingUtils.AssetMappings;
 
 namespace FMTextureOptimizer;
 
-// FM 从 AssetID 打开图片，从 Mappings 查找资源。临时字典的键采用相对全路径，避免同名的头像和奖杯互相覆盖。
+// FM 负责扫描外部图包和原生重定向，目录服务负责同一资源键在 BIN 之间的选取。
 internal static class ConfigLoader
 {
-    internal static bool Apply(EnumerateLocalAssetsOp scan, string configFile, TextureMappings.Config config)
+    private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+
+    private static bool Matches(BinConfig config, FileInfo xml) =>
+        config.Complete && xml.Exists && config.SourceSize == xml.Length && config.ModifiedUtc == xml.LastWriteTimeUtc.Ticks;
+
+    internal static bool CanSkip(string scanRoot, string folder)
     {
-        string root = Path.GetFullPath(scan.m_baseFolder);
-        var entries = scan.m_entryList;
-        var rule = new Il2CppSystem.Nullable<Il2CppSystem.ValueTuple<string, string, Il2CppStringArray, string, string>>();
-        var byFile = new Dictionary<string, AssetMappings>(StringComparer.OrdinalIgnoreCase);
-        foreach (var map in config.Rows)
+        var catalog = TextureApi.Discover(folder);
+        if (catalog == null || TextureMappings.HasExtraLists(folder)) return false;
+        var xml = new FileInfo(Path.Combine(folder, "config.xml"));
+        string path = Path.GetRelativePath(catalog.Root, xml.FullName).Replace('\\', '/');
+        if (!catalog.Packs.Any(pack => pack.Configs.Any(config => Names.Equals(path, config.Path) && Matches(config, xml))))
+            return false;
+
+        // 上层名单也能给子目录的图追加映射，保留原生扫描，稍后只移除已经由 BIN 提供的条目。
+        string boundary = Path.TrimEndingDirectorySeparator(Path.GetFullPath(scanRoot));
+        while (!Names.Equals(folder, boundary))
         {
-            string key = ResourceKey(map.To) ?? MappingUtils.ResolveMapping(map.To, configFile, ref rule);
-            if (string.IsNullOrEmpty(key)) continue;
-            if (!byFile.TryGetValue(map.Source, out var asset))
-            {
-                asset = new AssetMappings(TextureDirectoryIndex.GamePath(map.Source), 1);
-                byFile.Add(map.Source, asset);
-            }
-            else if (asset.Mappings.Contains(key)) continue;
-            asset.Mappings.Add(key);
+            folder = Path.GetDirectoryName(folder);
+            if (folder == null || TextureMappings.HasExtraLists(folder) || File.Exists(Path.Combine(folder, "config.xml")))
+                return false;
         }
-        foreach (var pair in byFile)
-        {
-            string relative = Path.GetRelativePath(root, pair.Key).Replace('\\', '/');
-            entries[relative] = pair.Value;
-        }
-        return byFile.Count > 0;
+        return true;
     }
 
-    // 常见格式在托管侧展开，避免对十几万张图片逐条跨越 IL2CPP 边界。其他规则交给本机 FM。
-    private static string ResourceKey(string target)
+    internal static int Apply(EnumerateLocalAssetsOp scan, string folder)
     {
-        const string prefix = "graphics/pictures/";
-        if (!target.StartsWith(prefix, StringComparison.Ordinal)) return null;
-        var parts = target[prefix.Length..].Split('/');
-        if (parts.Length < 3 || parts[1].Length == 0) return null;
-        string id = parts[1];
-        return parts switch
+        var catalog = TextureApi.Discover(folder);
+        if (catalog == null || !Names.Equals(catalog.Root, folder)) return 0;
+        string root = Path.GetFullPath(scan.m_baseFolder);
+        foreach (var pack in catalog.Packs)
+            ResolveMappings(scan, root, catalog, pack);
+
+        RemovePackedMappings(scan, root, catalog);
+        var entries = scan.m_entryList;
+        string prefix = Path.GetRelativePath(root, folder).Replace('\\', '/');
+        prefix = prefix == "." ? "" : prefix + "/";
+        int count = 0;
+        foreach (string key in catalog.GameKeys)
         {
-            ["person", _, "portrait"] when id.StartsWith("r-", StringComparison.Ordinal) => "newgen_" + id[2..],
-            ["person", _, "portrait"] => "person_" + id,
-            ["club", _, "logo"] => "club_" + id,
-            ["comp", _, "logo" or "trophy"] => "comp_" + id,
-            ["continent", _, "logo"] => "continent_" + id,
-            ["nation", _, "logo"] => "nation_logo_" + id,
-            ["flag", _, "logo"] => "nation_flag_" + id,
-            ["team", _, "kits", _] => "kit2d_" + id + "_" + parts[3],
-            ["team", _, "kit_textures", _] => "kit3d_" + id + "_" + parts[3],
-            ["sleeves", "3d", _, "default" or "champion"] => "sleeves3d_" + parts[2] + "_" + parts[3],
-            _ => null
-        };
+            if (!catalog.TryResolve(key, out _)) continue;
+            string alias = TextureDirectoryIndex.Alias(key);
+            var asset = new AssetMappings(Path.GetFullPath(alias, folder), 1);
+            asset.Mappings.Add(key);
+            entries[prefix + alias] = asset;
+            count++;
+        }
+        return count;
+    }
+
+    private static void ResolveMappings(EnumerateLocalAssetsOp scan, string root, TextureCatalog catalog, IBinSource pack)
+    {
+        for (int i = 0; i < pack.Configs.Count; i++)
+        {
+            var config = pack.Configs[i];
+            var xml = new FileInfo(Path.Combine(catalog.Root, config.Path));
+            string relative = Path.GetRelativePath(root, xml.DirectoryName);
+            // 1.2 及更早的映射依赖原 XML。1.3 便携包也要让已经修改的原配置生效。
+            if (TextureApi.Discover(xml.DirectoryName) != catalog ||
+                (relative != "." && scan.IsExcluded(relative)) ||
+                (pack is LegacyBin legacy && (legacy.Version < 2 || xml.Exists) && !Matches(config, xml)))
+                catalog.ExcludeConfig(pack, i);
+        }
+
+        // 常见规则已由 ResourceKeys.Parse 写入索引，未知格式交给本机 FM 的规则表。
+        int last = -1;
+        string path = null;
+        var rule = new Il2CppSystem.Nullable<Il2CppSystem.ValueTuple<string, string, Il2CppStringArray, string, string>>();
+        for (int i = 0; i < pack.Mappings.Count; i++)
+        {
+            var mapping = pack.Mappings[i];
+            if (!string.IsNullOrEmpty(mapping.Resource.GameKey)) continue;
+            if (last != mapping.Config)
+            {
+                last = mapping.Config;
+                path = Path.Combine(catalog.Root, pack.Configs[last].Path);
+                rule = new();
+            }
+            string key = MappingUtils.ResolveMapping(mapping.Target, path, ref rule);
+            if (!string.IsNullOrEmpty(key)) catalog.RegisterKey(key, pack, i);
+        }
+    }
+
+    private static void RemovePackedMappings(EnumerateLocalAssetsOp scan, string root, TextureCatalog catalog)
+    {
+        var entries = scan.m_entryList;
+        var paths = new Il2CppStringArray(entries.Count);
+        entries.Keys.CopyTo(paths, 0);
+        for (int i = 0; i < paths.Length; i++)
+        {
+            string name = paths[i];
+            var asset = entries[name];
+            string path = Path.GetFullPath(asset.AssetID, root);
+            string relative = Path.GetRelativePath(catalog.Root, path);
+            if (!catalog.TryGet(TextureQuery.ByPath(relative), out _)) continue;
+            var mappings = asset.Mappings;
+            for (int j = mappings.Count - 1; j >= 0; j--)
+                if (catalog.TryResolve(mappings[j], out _)) mappings.RemoveAt(j);
+            if (mappings.Count == 0) entries.Remove(name);
+        }
     }
 }

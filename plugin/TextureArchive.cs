@@ -35,18 +35,8 @@ internal class TextureArchive : IDisposable
     internal IEnumerable<ImageEntry> Entries => images.Values;
     internal int Count => images.Count;
 
-    internal static long BlockBytes(int width, int height, bool mipmaps)
-    {
-        long bytes = 0;
-        // 每级按 4×4 块向上取整，最小的 2×2 和 1×1 各占一个完整的 16 字节块。
-        while (true)
-        {
-            bytes += 16L * ((width + 3) / 4) * ((height + 3) / 4);
-            if (!mipmaps || (width == 1 && height == 1)) return bytes;
-            width = Math.Max(1, width / 2);
-            height = Math.Max(1, height / 2);
-        }
-    }
+    internal static long BlockBytes(int width, int height, bool mipmaps) =>
+        BinFrame.ChainBytes(width, height, mipmaps);
 
     internal TextureArchive(string directory, string graphics, string kind = "bc3zstd")
     {

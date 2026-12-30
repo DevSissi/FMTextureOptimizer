@@ -5,20 +5,17 @@ using BepInEx.Unity.IL2CPP;
 using HarmonyLib;
 using SI.Core;
 using UnityEngine;
+using UnityEngine.ResourceManagement.ResourceLocations;
 using UnityEngine.ResourceManagement.ResourceProviders;
-using Object = UnityEngine.Object;
 
 namespace FMTextureOptimizer;
 
-// 保留 FM 的目录发现顺序和资源生命周期，按组复用完整的映射，按需读取纹理。
-[BepInPlugin(Id, "FM Texture Optimizer", "1.3.1")]
+[BepInPlugin(Id, "FM Texture Optimizer", "2.0.0")]
 public sealed class SharePlugin : BasePlugin
 {
     private const string Id = "fm27.facepacklab";
     private static SharePlugin instance;
     private readonly Harmony hooks = new(Id);
-    private TextureDirectoryIndex directories;
-    private int gameThread;
     private long hits, failures;
     private int mapped, scanErrors;
 
@@ -32,11 +29,11 @@ public sealed class SharePlugin : BasePlugin
             NativeLibrary.SetDllImportResolver(assembly, Resolve);
             // 首次启用先确认随包的库可以解码，避免玩家打开头像时才发现缺少依赖。
             _ = ZstdVersion();
-            gameThread = Environment.CurrentManagedThreadId;
-            directories = new TextureDirectoryIndex(Log.LogInfo, Log.LogWarning);
+            TextureApi.Initialize(Environment.CurrentManagedThreadId, Log.LogInfo, Log.LogWarning);
             instance = this;
             hooks.Patch(AccessTools.Method(typeof(LocalTextureResourceProvider), nameof(LocalTextureResourceProvider.Provide)),
-                prefix: new HarmonyMethod(typeof(SharePlugin), nameof(Supply)));
+                prefix: new HarmonyMethod(typeof(SharePlugin), nameof(Supply)),
+                finalizer: new HarmonyMethod(typeof(SharePlugin), nameof(RestorePath)));
             Log.LogInfo("Ready. BC3 + Zstd texture lookup enabled.");
             try
             {
@@ -67,19 +64,19 @@ public sealed class SharePlugin : BasePlugin
     [DllImport("libzstd.dll", EntryPoint = "ZSTD_versionNumber", CallingConvention = CallingConvention.Cdecl)]
     private static extern uint ZstdVersion();
 
+    private static string Folder(EnumerateLocalAssetsOp scan, string path) =>
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(scan.m_baseFolder, path ?? "")));
+
     private static bool Scan(EnumerateLocalAssetsOp __instance, string __0)
     {
         var plugin = instance;
         if (plugin == null) return true;
         try
         {
-            string root = __instance.m_baseFolder;
-            string folder = Path.GetFullPath(Path.Combine(root, __0 ?? ""));
-            if (!plugin.directories.TryConfig(root, folder, out bool defer, out var config)) return true;
-            if (defer) return false;
-            if (!ConfigLoader.Apply(__instance, Path.Combine(folder, "config.xml"), config)) return true;
+            string folder = Folder(__instance, __0);
+            if (!ConfigLoader.CanSkip(__instance.m_baseFolder, folder)) return true;
             if (Interlocked.Increment(ref plugin.mapped) <= 5)
-                plugin.Log.LogInfo($"Configuration hit: {folder} records={config.Rows.Count}");
+                plugin.Log.LogInfo($"Configuration hit: {folder}");
             return false;
         }
         catch (Exception error)
@@ -90,25 +87,16 @@ public sealed class SharePlugin : BasePlugin
         }
     }
 
-    // 删除源文件夹后游戏不会再调用该目录的 ParseConfigFolder。扫描纹理包所在目录时补齐这些映射。
+    // 等到根目录的子目录都已扫描，再统一登记所有 BIN。子目录和 XML 可以只剩一部分，也可以完全不存在。
     private static void RegisterArchived(EnumerateLocalAssetsOp __instance, string __0)
     {
         var plugin = instance;
         if (plugin == null) return;
         try
         {
-            string folder = Path.GetFullPath(Path.Combine(__instance.m_baseFolder, __0 ?? ""));
-            int groups = 0, rows = 0;
-            foreach (var (path, config) in plugin.directories.DeferredConfigs(__instance.m_baseFolder, folder))
-            {
-                var relative = Path.GetRelativePath(__instance.m_baseFolder, Path.GetDirectoryName(path));
-                if (relative != "." && __instance.IsExcluded(relative)) continue;
-                if (!ConfigLoader.Apply(__instance, path, config)) continue;
-                rows += config.Rows.Count;
-                groups++;
-            }
-            if (groups > 0)
-                plugin.Log.LogInfo($"Standalone mappings: {folder} configs={groups} rows={rows}");
+            string folder = Folder(__instance, __0);
+            int count = ConfigLoader.Apply(__instance, folder);
+            if (count > 0) plugin.Log.LogInfo($"Standalone mappings: {folder} keys={count}");
         }
         catch (Exception error)
         {
@@ -117,38 +105,53 @@ public sealed class SharePlugin : BasePlugin
         }
     }
 
-    private static bool Supply(ProvideHandle __0)
+    private readonly record struct NativePath(ResourceLocationBase Location, string Alias);
+
+    private static bool Supply(ProvideHandle __0, out NativePath __state)
     {
+        __state = default;
         var plugin = instance;
-        if (plugin == null || Environment.CurrentManagedThreadId != plugin.gameThread) return true;
-        Texture2D texture = null;
+        if (plugin == null) return true;
+        Texture2D texture;
+        TextureInfo info;
         string source = null;
         try
         {
             source = __0.Location.InternalId;
-            if (!plugin.directories.Locate(source, out var pack, out var image)) return true;
-            texture = Bc3Texture.Read(pack, image, out _);
-            source = image.Source;
-            texture.name = Path.GetFileNameWithoutExtension(source);
+            if (!TextureDirectoryIndex.TryLoad(source, out texture, out info, out var original))
+            {
+                // 同一键的原始 PNG/JPG 可能只存在于低优先级包。原生提供器同步读取，返回后还原共享地址。
+                if (original != null && __0.Location.TryCast<ResourceLocationBase>() is { } location)
+                {
+                    __state = new(location, source);
+                    location.m_Id = original;
+                }
+                return true;
+            }
         }
         catch (Exception error)
         {
-            if (texture != null) Object.Destroy(texture);
-            if (++plugin.failures <= 3)
+            if (Interlocked.Increment(ref plugin.failures) <= 3)
                 plugin.Log.LogWarning($"Original texture fallback: {source}. {error.Message}");
             return true;
         }
-        // Complete 后纹理已交给 FM，不能再提交一次原生请求。
+        // 每个请求取得独立纹理。Complete 后由 FM 的 Release 销毁，不加入插件缓存，也不能二次提交。
         __0.Complete(texture, true, null);
-        if (++plugin.hits <= 3) plugin.Log.LogInfo($"Game hit {plugin.hits}: {source} (bc3zstd)");
+        if (++plugin.hits <= 3)
+            plugin.Log.LogInfo($"Game hit {plugin.hits}: {info.BinPath} -> {info.RelativePath} (bc3zstd)");
         return false;
+    }
+
+    private static void RestorePath(NativePath __state)
+    {
+        if (__state.Location != null) __state.Location.m_Id = __state.Alias;
     }
 
     private void Disable()
     {
         instance = null;
         try { hooks.UnpatchSelf(); }
-        finally { directories?.Dispose(); }
+        finally { TextureApi.Shutdown(); }
     }
 
     public override bool Unload()
