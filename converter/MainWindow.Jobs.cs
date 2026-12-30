@@ -81,6 +81,7 @@ public partial class MainWindow
                 {
                     "UnauthorizedAccessException" => "没有读取权限",
                     "FileNotFoundException" or "DirectoryNotFoundException" => "文件已移动或删除",
+                    "Original changed after scanning." => "扫描后原图有变动，请重新扫描",
                     string e when e.StartsWith("WebP decoder unavailable", StringComparison.Ordinal) => "缺少 WebP 所需的 Visual C++ x64 运行库",
                     "Animated WebP is not supported." => "不支持动态 WebP",
                     _ => "无法解码图片或数据校验失败"
@@ -111,6 +112,7 @@ public partial class MainWindow
                 return;
             }
 
+            job = plan.Status;
             var timer = Stopwatch.StartNew();
             using var batch = await Task.Run(() => PackJobs.Prepare(plan, token, progress));
             token.ThrowIfCancellationRequested();
@@ -147,8 +149,6 @@ public partial class MainWindow
             State("校验并写入图包", busy: true);
             await Task.Run(() => batch.Publish(token, progress));
             timer.Stop();
-            if (batch.RetainedPacks.Count != 0)
-                details += "\n\n以下旧图包仍占用空间\n" + string.Join("\n", batch.RetainedPacks);
             string result = $"已写入 {completed.Length:N0} 份 BIN，共 {Size(total)}，用时 {timer.Elapsed.TotalSeconds:0.0} 秒。";
             await Completed(mode == JobMode.Migrate ? "迁移完成" : mode is JobMode.Merge or JobMode.Append ? "合并完成" : "转换完成",
                 result + "重启 FM27 后加载已安装的图包。", skipped > 0 ? $"跳过 {skipped:N0} 张" : "", details: details);

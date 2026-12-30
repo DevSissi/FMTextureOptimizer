@@ -64,8 +64,9 @@ public partial class MainWindow
         CancelButton.IsEnabled = false;
         State(title, "正在刷新图包列表…", busy: true);
         try { await ReloadPacks(selected); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception error)
         {
+            if (JobStatus.Cause(error) is OutOfMemoryException) message += " 读取列表时内存不足。";
             message += " 图包列表未能刷新，请按 F5 重新扫描。";
             details = (details + "\n" + error.Message).Trim();
         }

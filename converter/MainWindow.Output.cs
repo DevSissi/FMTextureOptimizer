@@ -169,6 +169,7 @@ public partial class MainWindow
         if (!Path.IsPathFullyQualified(output)) throw new ArgumentException($"Expected an absolute output path: {output}");
         return new JobRequest(mode, output, mode == JobMode.Separate ? null : NameBox.Text.Trim(),
             UsesFolders ? selection : null, UsesFolders ? folders : null, InputPacks().Select(p => p.FilePath).ToArray(),
-            mode == JobMode.Separate ? folders.Select(key => FolderName(key).Trim()).ToArray() : null);
+            mode == JobMode.Separate ? folders.Select(key => FolderName(key).Trim()).ToArray() : null,
+            LowMemory: settings.LowMemory);
     }
 }

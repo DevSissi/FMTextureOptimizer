@@ -369,6 +369,8 @@
             </DockPanel>
             <ProgressBar x:Name="WorkProgress" AutomationProperties.AutomationId="WorkProgress" Height="5" Margin="20,0,20,12"
                          Foreground="{StaticResource Accent}" Visibility="Collapsed"/>
+            <Button x:Name="LeftoversButton" Style="{StaticResource Link}" Visibility="Collapsed" Click="ShowLeftovers"
+                    HorizontalAlignment="Left" Margin="18,0,20,9"/>
         </StackPanel>
         <Border x:Name="Footer" Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="#19000000" Background="#70EDEFF3" Padding="20,13,20,11">
             <StackPanel>
@@ -432,7 +434,21 @@
                                 <TextBox x:Name="DefaultOutput" AutomationProperties.Name="默认输出位置" Style="{StaticResource Input}"/>
                             </DockPanel>
                             <CheckBox x:Name="DefaultAll" Content="扫描后默认全选图片" Style="{StaticResource Check}"/>
+                            <CheckBox x:Name="LowMemory" Content="低内存模式" Style="{StaticResource Check}" Margin="0,5,0,0"/>
+                            <TextBlock Style="{StaticResource Note}" TextWrapping="Wrap" Margin="24,0,0,0"
+                                       Text="默认自动调节。开启后同时处理的图片更少，整理映射更省内存，转换可能较慢。"/>
                         </StackPanel>
+                        <ItemsControl x:Name="LeftoverFolders" Visibility="Collapsed">
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <DockPanel Margin="0,10,0,0">
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Click="Open" Tag="{Binding}"
+                                                Content="打开目录" Margin="12,0,0,0"/>
+                                        <TextBlock Text="{Binding}" ToolTip="{Binding}" Style="{StaticResource Note}" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,18,0,0">
                             <Button x:Name="DialogReject" AutomationProperties.AutomationId="DialogReject" Style="{StaticResource Action}"
                                     Content="取消" Click="Reject" MinWidth="80"/>
