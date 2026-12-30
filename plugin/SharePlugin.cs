@@ -16,6 +16,7 @@ public sealed class SharePlugin : BasePlugin
     private const string Id = "fm27.facepacklab";
     private static SharePlugin instance;
     private readonly Harmony hooks = new(Id);
+    private IDisposable broadcast;
     private long hits, failures;
     private int mapped, scanErrors;
 
@@ -47,6 +48,8 @@ public sealed class SharePlugin : BasePlugin
             {
                 Log.LogWarning($"Original configuration scanner retained: {error.Message}");
             }
+            try { broadcast = BroadcastAdapter.TryInstall(Log.LogInfo, Log.LogWarning); }
+            catch (Exception error) { Log.LogWarning($"Broadcast adapter unavailable: {error.Message}"); }
         }
         catch (Exception error)
         {
@@ -150,6 +153,9 @@ public sealed class SharePlugin : BasePlugin
     private void Disable()
     {
         instance = null;
+        try { broadcast?.Dispose(); }
+        catch (Exception error) { Log.LogWarning($"Broadcast adapter cleanup failed: {error.Message}"); }
+        broadcast = null;
         try { hooks.UnpatchSelf(); }
         finally { TextureApi.Shutdown(); }
     }
