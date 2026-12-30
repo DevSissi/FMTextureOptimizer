@@ -1,6 +1,6 @@
 # FM Texture Optimizer
 
-FM Texture Optimizer 2.0.0 用于 Windows x64 版《足球经理 27》。转换器把头像、队徽、球衣等外部图包做成独立的 `.bin` 文件。游戏插件按需读取纹理。给已有图包加一份赛季更新时，只要放入新的 BIN，原来的主包可以留着。
+FM Texture Optimizer 2.0.1 用于 Windows x64 版《足球经理 27》。转换器把头像、队徽、球衣等外部图包做成独立的 `.bin` 文件。游戏插件按需读取纹理。给已有图包加一份赛季更新时，只要放入新的 BIN，原来的主包可以留着。
 
 **转换会保留原图和 XML。自行删除原件后，“恢复原版”将不可用。**
 
@@ -46,6 +46,8 @@ graphics/
 | 把主包和几个更新包做成一个文件 | “合并多个 BIN”，主包排在前面，更新包排在后面 |
 | 升级 1.x | “迁移 1.x 图包”，保留旧包的整套文件，给新包另取文件名 |
 
+2.0.1 降低了整理 XML 映射时的内存占用，默认根据图片尺寸和可用内存调整同时处理的张数。如果仍提示内存不足，可在“设置”中开启“低内存模式”，继续合成一个 BIN。详见[内存不足或转换中断](converter/README.md#内存不足或转换中断)。
+
 **永久合并会改变新包中保留的图片。** 相同纹理可共用一份数据。已被完全替代、没有其他用途的旧图不再写入新包。想保留随时撤销更新的能力，请把补充包单独放着。另存合并结果后，留在加载目录的原包仍会参与排序。
 
 1.x 四文件包的 `textures.bin` 依赖同目录中的 `index.tsv`、`mappings.tsv` 和 `manifest.json`。请勿只复制或改名其中的 BIN。新插件会先读取旧包，再加载同级的 2.0 包。迁移会复用已校验的 BC3 + Zstd 压缩帧，避免再次有损编码。早期缺少完整映射的旧包还需要原来的 XML。
@@ -61,7 +63,7 @@ graphics/
 
 ## 实测范围
 
-在没有原图和 XML 的目录中，用 FM27 抽查了 586 张纹理，来源和完整 mip 链均符合预期。英超比赛中，FM Scoreboards 3.1.50 和 FM27 EPL Pre-match Broadcast 0.6.144 显示了主队赛前名单和队徽。开球后可见首发和替补头像，进球动画也显示了进球者和助攻者的头像。本场没有触发客队分组介绍页，其他联赛样式尚未逐项实测。
+测试 2.0.0 时，在没有原图和 XML 的目录中，用 FM27 抽查了 586 张纹理，来源和完整 mip 链均符合预期。英超比赛中，FM Scoreboards 3.1.50 和 FM27 EPL Pre-match Broadcast 0.6.144 显示了主队赛前名单和队徽。开球后可见首发和替补头像，进球动画也显示了进球者和助攻者的头像。本场没有触发客队分组介绍页，其他联赛样式尚未逐项实测。
 
 [实机核对范围](plugin/README.md#实机核对范围)列出了转播与皮肤兼容的检查结果。[读取性能](plugin/README.md#读取性能)列出了建索引耗时、工作集增量和游戏内纹理请求耗时。2.0 首测延迟高于旧版，同一进程复测时接近旧版，波动原因尚未确定。
 
@@ -78,12 +80,12 @@ dotnet publish ./converter/FMTextureOptimizer.Converter.csproj -c Release -r win
 pwsh -File ./tools/Build-PlayerRelease.ps1
 ```
 
-插件 ZIP 和转换器 EXE 写入 `release/v2.0.0/`。打包时加 `-Bundle` 可另生成含两个附件和[使用说明](使用说明.txt)的网盘分享包。只构建转换器时，获取原生依赖后执行两条针对转换器的 `dotnet` 命令即可，无需游戏。两个组件共用 [BIN 格式和映射代码](shared/)。
+插件 ZIP 和转换器 EXE 写入 `release/v2.0.1/`。打包时加 `-Bundle` 可另生成含两个附件和[使用说明](使用说明.txt)的网盘分享包。只构建转换器时，获取原生依赖后执行两条针对转换器的 `dotnet` 命令即可，无需游戏。两个组件共用 [BIN 格式和映射代码](shared/)。
 
 在 Windows 上用自己的样图检查目录筛选、图包合并、校验与恢复。脚本使用临时副本。只提供 PNG 即可运行基础测试。JPEG 和 WebP 一起提供。另加 `-LegacyConverter` 指向 1.3.1 转换器，可检查迁移前后的压缩帧。
 
 ```powershell
-pwsh -File ./tools/Test-Converter.ps1 -Converter ./release/v2.0.0/FMTextureOptimizer.Converter.exe -SamplePng ./sample.png -SampleJpeg ./sample.jpg -SampleWebP ./sample.webp
+pwsh -File ./tools/Test-Converter.ps1 -Converter ./release/v2.0.1/FMTextureOptimizer.Converter.exe -SamplePng ./sample.png -SampleJpeg ./sample.jpg -SampleWebP ./sample.webp
 ```
 
 ## 依赖

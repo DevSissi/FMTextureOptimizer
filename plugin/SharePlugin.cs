@@ -10,7 +10,7 @@ using UnityEngine.ResourceManagement.ResourceProviders;
 
 namespace FMTextureOptimizer;
 
-[BepInPlugin(Id, "FM Texture Optimizer", "2.0.0")]
+[BepInPlugin(Id, "FM Texture Optimizer", "2.0.1")]
 public sealed class SharePlugin : BasePlugin
 {
     private const string Id = "fm27.facepacklab";
