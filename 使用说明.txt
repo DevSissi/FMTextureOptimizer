@@ -1,0 +1,91 @@
+﻿FM Texture Optimizer 2.0.0
+《足球经理 27》纹理优化器 · Windows x64
+
+已有别人做好的 2.0 图包，只需安装插件，把 .bin 文件放进游戏的图包目录。
+要转换自己的图片、升级 1.x 图包或管理多个 BIN，再运行转换器。
+
+一、安装游戏插件
+
+1. 退出 FM27。已安装 BepInEx 6 Unity IL2CPP x64 的玩家，直接看第 2 步。
+   首次安装可从 https://builds.bepinex.dev/projects/bepinex_be 下载 #793 的
+   BepInEx-Unity.IL2CPP-win-x64。解压到 fm.exe 所在目录，启动游戏至主菜单后退出。
+2. 升级前，先把旧的 FacePackLab 或 FMTextureOptimizer 插件目录移出 BepInEx\plugins。
+   解压 FMTextureOptimizer.Plugin.zip 到 fm.exe 所在目录，合并 BepInEx 文件夹。
+   其他插件照常保留。装好后应能找到这两个文件。
+   BepInEx\plugins\FMTextureOptimizer\FMTextureOptimizer.dll
+   BepInEx\plugins\FMTextureOptimizer\native\libzstd.dll
+3. 找到游戏实际使用的 graphics 文件夹。默认位置在 Windows 的“文档”下。
+   文档\Sports Interactive\Football Manager 27\graphics
+   如果你在游戏中改过用户资料目录，请用新位置下的 graphics。
+
+二、安装现成的 BIN
+
+把 .bin 文件直接放到 graphics\FMTextureOptimizer 里面。没有这个文件夹就新建一个。
+2.0 图包可以单独复制、改名和分享。保留 .bin 后缀，文件名可以用中文。
+
+   graphics\FMTextureOptimizer\00-头像.bin
+   graphics\FMTextureOptimizer\01-头像更新.bin
+   graphics\FMTextureOptimizer\02-队徽.bin
+
+游戏按文件名依次加载，靠后的图包优先。想换一批头像，可以只添加 01-头像更新.bin。
+它替换同一球员的头像，其他球员仍用 00-头像.bin。退出游戏后，在转换器的“管理图包”
+里停用更新包，再启动游戏就会用回原来的头像。改名也要重启游戏，数字前缀建议用相同位数。
+
+三、转换自己的图包
+
+1. 退出游戏，运行 FMTextureOptimizer.Converter.exe。无需另装 .NET 或 Python。
+   确认“图包文件夹”指向实际的 graphics。也可以浏览、粘贴路径或拖入文件夹。
+2. 展开目录，勾选要转换的图包。选中父目录会包含下级图片。支持 PNG、JPG、JPEG、
+   JFIF 和静态 WebP。先看原尺寸对照，检查小字和透明边缘。BC3 有损，转换后可能更大。
+   若使用 FMU 皮肤，请取消勾选 FMU Trophy Links。保留这个目录的图片和 XML 供皮肤切换。
+3. 按用途选“输出方式”。
+   按目录分别生成 BIN    选中 faces 和 pictures，分别生成 faces.bin 和 pictures.bin。
+                        跨位置选择同名文件夹时，会用父目录区分，可点“编辑文件名…”改名。
+   合成一个新 BIN        把这两个目录放进同一个 Main.bin。
+   合并到已有 BIN        选中补充图和目标 BIN，用新图更新相同资源，保留未覆盖的旧图。
+   合并多个 BIN          勾选至少两份 BIN，先排主包，再排更新包。后面的包优先。
+4. 点“查看输出清单”核对文件名、位置和替换范围，再点“开始转换”或“开始合并”。
+   合并时可先看预计大小和覆盖统计，再点“确认写入”。等校验完成后，可点“查看处理明细”
+   检查跳过的图片。输出到其他位置的 BIN 需放入上面的图包目录才会生效。
+
+要随时撤销更新，就让主包和更新包各自独立。合并会从新包中去掉已被完全替代的旧图。
+“合并到已有 BIN”默认替换目标。要保留原包，请在选好目标后另取文件名。
+另存后，仍放在加载目录的输入包也会参与排序。
+确认新包正常后，可在“管理图包”里停用旧包。
+
+四、升级 1.x 图包
+
+保留旧包的全部文件。1.3 的 textures.bin、index.tsv、mappings.tsv 和 manifest.json
+要放在一起，不能只复制或改名 textures.bin。打开原先转换时选的目录，在“管理图包”中
+选中旧包，点“迁移 1.x 图包…”。给新 BIN 另取文件名，点“迁移图包”，再点“确认写入”。
+迁移会保留旧包，复用已校验的压缩纹理，避免再次有损编码。
+早期图包还需要原来的 XML 才能补齐映射。原件不全时，请保留旧包直到新包通过校验和游戏检查。
+
+五、停用、恢复与删除原图
+
+转换会保留原图和 XML。自行删除原件后，“恢复原版”将不可用。
+
+“停用”保留这份 BIN，之后可以再启用。“移出…”把包移到 Removed 子目录。
+这两项操作都不释放磁盘空间。需要恢复移出的包时，把文件移回原处并去掉 .removed 后缀。
+“恢复原版”会列出当前层级全部启用的图包，和目录树的勾选无关。确认且原图和 XML 通过
+核验后，这些图包会被永久删除，不进回收站。已停用和下级目录里的图包会保留。
+只有 BIN 时，无法还原原始图片。要恢复，请先从原始图包补回缺失的文件。
+若同层还留有旧的 FacePackLab.cache 目录，恢复或删除原图前先将不用的目录整体移出 graphics。
+
+“删除原图…”是单独的永久删除操作。先勾选目录，核对弹窗中的文件夹、图片张数和大小。
+默认选中“取消”。只有点“永久删除原图”才会执行，文件不进回收站。XML 和 BIN 会保留。
+部分旧图包没有原件摘要，删除前会逐张比较转换后的纹理，核验较慢，可取消。
+不同原图转出的纹理可能完全相同。需要保留原始文件时，请不要删除。
+皮肤和其他插件可能直接打开原图，尤其是球场、媒体和皮肤专用资源。请先在游戏里确认。
+
+六、图片没显示时
+
+检查是否把插件装在游戏目录、把 BIN 放在用户资料目录。再看 BepInEx\LogOutput.log。
+Pack opened 表示成功打开图包，Game hit 表示游戏用到了包里的图片。命中日志只记录前几次。
+使用 FM Scoreboards 时，可搜索 Broadcast hit，查看转播插件用到了哪个包里的图片。
+请保留转播插件自己的 BroadcastAssets。联赛主题、动画和备用图片仍会用到这里的素材。
+如果有多个包提供同一张图，检查文件名顺序。没有对应 XML 映射或 FM 不识别的图片，
+转换成功也不一定能在游戏中显示。
+
+软件不附带游戏、BepInEx 或图包。第三方许可随插件 ZIP 提供。
+项目与更新 https://github.com/DevSissi/FMTextureOptimizer
