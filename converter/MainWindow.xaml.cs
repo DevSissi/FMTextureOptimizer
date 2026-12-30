@@ -291,6 +291,7 @@ public partial class MainWindow : Window
     private async void RefreshOutputDirectory()
     {
         int revision = ++pathRevision;
+        OutputList.ItemsSource = null;
         UpdateOutput();
         if (active != null || !Path.IsPathFullyQualified(OutputDirectory)) return;
         string output = OutputDirectory;
@@ -305,7 +306,7 @@ public partial class MainWindow : Window
             installed = contents.Installed;
             extras.Clear();
             extras.AddRange(contents.Others);
-            ListPacks(refreshPreview: false);
+            ListPacks();
         }
         catch (Exception error) when (error is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException or OutOfMemoryException)
         {

@@ -203,7 +203,7 @@ public partial class MainWindow
         };
     }
 
-    private void UpdateOutput()
+    private void UpdateOutput(bool keepList = false)
     {
         int revision = ++outputRevision;
         OutputPath.ToolTip = OutputPath.Text;
@@ -219,14 +219,14 @@ public partial class MainWindow
         };
         string? problem = OutputProblem(packs);
         CanPlan = problem == null;
-        OutputList.ItemsSource = null;
         if (managing)
         {
             ManagementStatus = problem ?? "正在核对输出位置…";
             UpdateManagement();
         }
-        else
+        else if (!keepList || problem != null)
         {
+            OutputList.ItemsSource = null;
             OutputHint.Visibility = Visible(problem != null);
             OutputHint.Text = problem ?? "";
             OutputHint.ToolTip = null;
@@ -235,10 +235,10 @@ public partial class MainWindow
         }
         UpdateEstimate();
         Buttons();
-        if (CanPlan) _ = PreviewOutputs(revision);
+        if (CanPlan) _ = PreviewOutputs(revision, keepList);
     }
 
-    private async Task PreviewOutputs(int revision)
+    private async Task PreviewOutputs(int revision, bool keepList)
     {
         // 连续编辑路径或快速勾选时只核对最后一次选择。网络盘的查询可能晚于下一次请求返回。
         await Task.Delay(OutputPath.IsKeyboardFocusWithin || ManagementName.IsKeyboardFocusWithin ? 210 : 45);
@@ -260,6 +260,7 @@ public partial class MainWindow
             }
             else
             {
+                OutputList.ItemsSource = null;
                 OutputSummary.Text = "";
                 OutputHint.Visibility = Visibility.Visible;
                 OutputHint.Text = text;
@@ -283,6 +284,9 @@ public partial class MainWindow
             OutputSummary.Text = Paths.Equals(output.Destination, output.Packs[0]) ? "将替换目标 BIN" :
                 output.Replaces ? "替换同名 BIN，保留目标包" : "另存 1 个 BIN，保留目标包";
         }
+        // 仅切回页签时，后台核对磁盘上的目标是否已变。状态没变就保留行和滚动位置。
+        if (keepList && OutputList.ItemsSource is OutputRow[] previous &&
+            previous.Select(row => row.Replaces).SequenceEqual(plan.Outputs.Select(output => output.Replaces))) return;
         OutputHint.Visibility = Visibility.Collapsed;
         var top = roots.ToDictionary(node => node.Key, Paths);
         string Sources(JobOutput output)
@@ -298,8 +302,9 @@ public partial class MainWindow
 
     private void UpdateEstimate()
     {
+        if (managing) return;
         // 合并前无法判断会移除或复用多少旧纹理，只将已勾选的原图用于转换估算。
-        double ratio = !managing && mode != JobMode.Append && chosenBytes > 0 ? sampleRatio : 0;
+        double ratio = mode != JobMode.Append && chosenBytes > 0 ? sampleRatio : 0;
         Estimate.Text = ratio > 0 ? "预计输出 " + Size((long)(chosenBytes * ratio)) : "";
         Estimate.ToolTip = EstimateBasis;
         if (OutputList.ItemsSource is OutputRow[] items)

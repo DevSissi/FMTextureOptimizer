@@ -190,6 +190,7 @@ public partial class MainWindow
             else ListPacks(target);
             if (mode == JobMode.Append && AppendTarget != null && !Paths.Equals(target, AppendTarget.FilePath))
                 UseTarget(AppendTarget);
+            if (!managing) PreviewSelection();
             State("");
         }
         catch (OperationCanceledException) when (current.IsCancellationRequested)

@@ -29,17 +29,10 @@ public partial class MainWindow
     [DllImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
     private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
 
-    [DllImport("user32.dll")]
-    private static extern bool GetWindowRect(IntPtr hwnd, out PixelRect rect);
-
     private void PrepareWindow()
     {
-        MinWidth = Math.Min(MinWidth, SystemParameters.WorkArea.Width);
-        Width = Math.Min(Width, SystemParameters.WorkArea.Width);
-        MaxHeight = SystemParameters.WorkArea.Height;
-        MinHeight = Math.Min(642, MaxHeight);
-        Loaded += (_, _) => FitWorkArea();
-        SizeChanged += (_, e) => { if (IsLoaded && e.HeightChanged) FitWorkArea(); };
+        // 仅在窗口首次显示前适配所在屏幕。切页、扫描和手动缩放都不再调整窗口外框。
+        SourceInitialized += (_, _) => FitWorkArea();
         AddHandler(Button.ClickEvent, new RoutedEventHandler((_, e) =>
         {
             if (SystemParameters.ClientAreaAnimation && e.OriginalSource is Button button &&
@@ -82,15 +75,19 @@ public partial class MainWindow
 
     private void FitWorkArea()
     {
-        if (WindowState != WindowState.Normal) return;
-        // 异步扫描会让空窗口向下展开，副屏的工作区和缩放率都可能与主屏不同。
+        var available = SystemParameters.WorkArea.Size;
         var hwnd = new WindowInteropHelper(this).Handle;
         var monitor = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        if (!GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref monitor) || !GetWindowRect(hwnd, out var rect)) return;
-        var scale = VisualTreeHelper.GetDpi(this).DpiScaleY;
-        MaxHeight = (monitor.Work.Bottom - monitor.Work.Top) / scale;
-        if (rect.Bottom > monitor.Work.Bottom && rect.Top > monitor.Work.Top)
-            Top -= Math.Min(rect.Bottom - monitor.Work.Bottom, rect.Top - monitor.Work.Top) / scale;
+        if (GetMonitorInfo(MonitorFromWindow(hwnd, 2), ref monitor))
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            available.Width = (monitor.Work.Right - monitor.Work.Left) / dpi.DpiScaleX;
+            available.Height = (monitor.Work.Bottom - monitor.Work.Top) / dpi.DpiScaleY;
+        }
+        MinWidth = Math.Min(MinWidth, available.Width);
+        MinHeight = Math.Min(MinHeight, available.Height);
+        Width = Math.Min(Width, available.Width);
+        Height = Math.Min(Height, available.Height);
     }
 
     private static void Reveal(UIElement element)

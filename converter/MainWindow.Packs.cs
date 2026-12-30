@@ -95,7 +95,7 @@ public partial class MainWindow
         State(title, message, count, details: details);
     }
 
-    private void ListPacks(string? selected = null, string[]? include = null, bool refreshPreview = true)
+    private void ListPacks(string? selected = null, string[]? include = null)
     {
         updating = true;
         string? pick = selected ?? CurrentPack?.FilePath;
@@ -127,21 +127,36 @@ public partial class MainWindow
         }
         PackHint.Visibility = Visible(rows.Count == 0);
         PackCount.Text = rows.Count.ToString("N0");
+        updating = false;
+        RefreshPriorities();
+        // 实际图包变动可能使原来的追加目标或替换状态失效。
+        OutputList.ItemsSource = null;
+        ShowPage();
+    }
+
+    private void ShowPage()
+    {
         ManageButton.IsChecked = managing;
         ConvertTab.IsChecked = !managing;
         LibraryPane.Visibility = Visible(managing);
         ConversionPane.Visibility = Visible(!managing);
-        updating = false;
-        RefreshPriorities();
         UpdatePack();
-        OutputFields();
-        if (refreshPreview) PreviewSelection();
+        if (!managing && OutputList.ItemsSource != null)
+            UpdateOutput(keepList: true);
+        else
+            OutputFields();
     }
 
     private void Manage(object sender, RoutedEventArgs e)
     {
         bool library = sender == ManageButton;
-        if (library != managing) SwitchMode(library ? JobMode.Merge : conversionMode);
+        if (library == managing) return;
+        // 两个页签共用已扫描的数据。保留目录树、合并顺序和当前对照图。
+        managing = library;
+        mode = library ? JobMode.Merge : conversionMode;
+        State("");
+        ShowPage();
+        if (!managing && previewSource == null && preview == null) PreviewSelection();
     }
 
     private void PackSelected(object sender, SelectionChangedEventArgs e)
