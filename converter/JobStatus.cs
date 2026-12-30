@@ -2,14 +2,49 @@ using System.IO;
 
 namespace FMTextureOptimizer.Converter;
 
-// 预处理可能在返回批次前失败。由计划持有状态，界面与命令行在清理之后仍能核对磁盘结果。
-internal sealed class JobStatus
+internal enum JobOutputState
 {
+    Pending, Preparing, Prepared, Staged, Skipped, Failed, Cancelled, Committed, RolledBack, Uncertain
+}
+
+// Count 仅表示选择的原图数量。去重、覆盖和跳过坏图后，成品数量以 JobResult 为准。
+internal readonly record struct JobOutputProgress(JobOutputState State, int Count);
+
+// 预处理可能在返回批次前失败。由计划持有状态，界面与命令行在清理之后仍能核对磁盘结果。
+internal sealed class JobStatus(JobOutput[] outputs)
+{
+    private readonly Dictionary<string, JobOutputProgress> states = outputs.ToDictionary(output => output.Destination,
+        output => new JobOutputProgress(JobOutputState.Pending, output.Count), StringComparer.OrdinalIgnoreCase);
+    internal IReadOnlyDictionary<string, JobOutputProgress> Outputs => states;
+    internal string? CurrentOutput { get; private set; }
     internal JobProgress? Progress { get; private set; }
     internal bool Published { get; set; }
     internal bool RolledBack { get; set; }
     internal List<string> UncertainOutputs { get; } = [];
     internal List<string> RetainedFiles { get; } = [];
+
+    internal void Begin(string destination)
+    {
+        CurrentOutput = destination;
+        Progress = null;
+        if (states[destination].State == JobOutputState.Pending)
+            states[destination] = states[destination] with { State = JobOutputState.Preparing };
+    }
+
+    internal void Finish(string destination, JobOutputState state)
+    {
+        states[destination] = states[destination] with { State = state };
+        if (destination == CurrentOutput) CurrentOutput = null;
+    }
+
+    internal void Interrupted(Exception error)
+    {
+        // 清理和回滚完成后保留出错目标，便于区分已暂存、尚未处理及需要核对的文件。
+        if (CurrentOutput is not { } path) return;
+        var state = UncertainOutputs.Contains(path) ? JobOutputState.Uncertain :
+            error is OperationCanceledException ? JobOutputState.Cancelled : JobOutputState.Failed;
+        states[path] = states[path] with { State = state };
+    }
 
     internal IProgress<JobProgress> Track(IProgress<JobProgress>? sink) => new Tracker(this, sink);
 

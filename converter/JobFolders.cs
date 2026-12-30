@@ -2,6 +2,11 @@ using System.IO;
 
 namespace FMTextureOptimizer.Converter;
 
+internal sealed record JobInput(int Count, long Bytes, Lazy<Selection[]> Selections, int Index)
+{
+    internal Selection Source => Selections.Value[Index];
+}
+
 // "." 只选根目录散图，"a/b/." 只选该层，普通路径则选整棵子树。
 internal sealed class JobFolders
 {
@@ -33,6 +38,61 @@ internal sealed class JobFolders
 
     internal int Find(string directory) =>
         direct.TryGetValue(directory, out int index) ? index : FindTree(directory, false);
+
+    // 仅按目录汇总清单。首次需要原图时按扫描顺序一次分派，后续各包复用结果。
+    internal static JobInput[] Assign(Selection source, IReadOnlyList<string>[] scopes, string[]? checkedFolders)
+    {
+        var paths = scopes.SelectMany(scope => scope).ToArray();
+        JobFolders? selected = null;
+        if (checkedFolders != null)
+        {
+            var normalized = PackJobs.NormalizeFolders(source, paths);
+            if (normalized.Length != paths.Length)
+                throw new InvalidDataException("Output groups contain overlapping folders.");
+            paths = normalized;
+            selected = new JobFolders(checkedFolders);
+        }
+
+        var included = new JobFolders(paths);
+        var owners = new int[paths.Length];
+        int start = 0;
+        for (int i = 0; i < scopes.Length; i++)
+        {
+            Array.Fill(owners, i, start, scopes[i].Count);
+            start += scopes[i].Count;
+        }
+
+        var counts = new int[scopes.Length];
+        var bytes = new long[scopes.Length];
+        var slots = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        bool all = true;
+        foreach (var group in source.Groups)
+        {
+            if (group.Count == 0) continue;
+            int index = included.Find(group.Key);
+            if (selected != null && (selected.Find(group.Key) >= 0) != (index >= 0))
+                throw new InvalidDataException($"Output groups do not match the selection: {group.Key}");
+            if (index < 0)
+            {
+                all = false;
+                continue;
+            }
+            int owner = owners[index];
+            slots.Add(group.Key, owner);
+            counts[owner] += group.Count;
+            bytes[owner] += group.Bytes;
+        }
+
+        var selections = new Lazy<Selection[]>(() =>
+        {
+            if (counts.Length == 1 && all) return [source];
+            var result = counts.Select(count => source with { Files = new List<Input>(count) }).ToArray();
+            foreach (var item in source.Files)
+                if (slots.TryGetValue(item.Group, out int slot)) result[slot].Files.Add(item);
+            return result;
+        });
+        return counts.Select((count, index) => new JobInput(count, bytes[index], selections, index)).ToArray();
+    }
 
     private int FindTree(string directory, bool parentsOnly)
     {

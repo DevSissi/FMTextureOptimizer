@@ -4,23 +4,30 @@ namespace FMTextureOptimizer.Converter;
 
 internal enum JobMode { Separate, New, Append, Merge, Migrate }
 
-// Folders 相对于扫描根目录。Names 只用于分包，与去掉重复子树后的选择顺序一致。
+// Key 是命名和记住拆分意图的目录，Folders 才是扣除已拆出子树后的实际范围。
+internal sealed record OutputGroup(string Key, string[] Folders);
+
+// Folders 相对于扫描根目录。指定 Groups 时，Names 按组排列，否则按去掉重复子树后的选择顺序排列。
 // Packs 按优先级从低到高排列，追加时只有一个旧包，新图片排在它后面。
 internal sealed record JobRequest(JobMode Mode, string OutputDirectory, string? Name = null,
     Selection? Source = null, string[]? Folders = null, string[]? Packs = null, string[]? Names = null,
-    bool Compact = false, string[]? Exclude = null, bool LowMemory = false);
+    bool Compact = false, string[]? Exclude = null, bool LowMemory = false)
+{
+    internal OutputGroup[]? Groups { get; init; }
+}
 
 internal sealed record JobPlan(JobMode Mode, JobOutput[] Outputs, bool Compact, string[] Exclude, bool LowMemory = false)
 {
-    internal JobStatus Status { get; } = new();
+    internal JobStatus Status { get; } = new(Outputs);
 }
 
-internal sealed record JobOutput(string Destination, string[] Folders, string[] Packs, Selection? Source,
+internal sealed record JobOutput(string Destination, string[] Folders, string[] Packs, JobInput? Input,
     long EstimatedBytes, JobStamp? Previous)
 {
     internal bool Replaces => Previous.HasValue;
-    internal int Count => Source?.Files.Count ?? 0;
-    internal long SourceBytes => Source?.SourceSize ?? 0;
+    internal int Count => Input?.Count ?? 0;
+    internal long SourceBytes => Input?.Bytes ?? 0;
+    internal Selection? Source => Input?.Source;
 
     internal void CheckDestination()
     {
@@ -63,6 +70,28 @@ internal static class PackJobs
         return BinName(string.IsNullOrEmpty(name) ? "Main" : name);
     }
 
+    internal static string[] DefaultNames(Selection source, OutputGroup[] groups)
+    {
+        var names = groups.Select(group => DefaultName(source, group.Key)).ToArray();
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var repeated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in names)
+            if (!used.Add(name)) repeated.Add(name);
+        used.ExceptWith(repeated);
+
+        for (int i = 0; i < names.Length; i++)
+        {
+            if (!repeated.Contains(names[i])) continue;
+            string key = groups[i].Key;
+            string name = key == "." ? names[i] : BinName(key.Replace('/', '-'));
+            // 连字符也可能原本就在目录名中。先保留无冲突的文件名，避免影响其他分支。
+            string stem = Path.GetFileNameWithoutExtension(name);
+            for (int n = 2; !used.Add(name); n++) name = $"{stem}-{n}.bin";
+            names[i] = name;
+        }
+        return names;
+    }
+
     private static string BinName(string name) =>
         NormalizeBinName(name) ?? throw new ArgumentException($"Invalid BIN file name: {name}");
 
@@ -95,15 +124,10 @@ internal static class PackJobs
     }
 
     /// <summary>返回所选图片，保持扫描时的相对路径、物理来源及文件顺序。</summary>
-    internal static Selection Filter(Selection source, IReadOnlyList<string> folders)
-    {
-        var selection = new JobFolders(folders);
-        var keys = source.Groups.Where(g => selection.Find(g.Key) >= 0)
-            .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return source with { Files = source.Files.Where(item => keys.Contains(item.Group)).ToList() };
-    }
+    internal static Selection Filter(Selection source, IReadOnlyList<string> folders) =>
+        JobFolders.Assign(source, [folders], null)[0].Source;
 
-    /// <summary>仅计算输入分组、输出路径及替换范围。此时未编码，空间估算以输入合计为准。</summary>
+    /// <summary>计算输入分组、输出路径及替换范围。即时清单可直接读取统计，首次访问 JobOutput.Source 才分派原图。</summary>
     internal static JobPlan Plan(JobRequest request)
     {
         string directory = Path.GetFullPath(request.OutputDirectory);
@@ -124,9 +148,14 @@ internal static class PackJobs
             NormalizeFolders(source, request.Folders);
         if (convert && folders.Length == 0) throw new InvalidOperationException("No supported images selected.");
         bool separate = mode == JobMode.Separate;
-        if (separate && request.Name != null ||
-            request.Names != null && (!separate || request.Names.Length != folders.Length))
-            throw new ArgumentException("Supply one name per selected folder in separate mode.");
+        if (!separate && (request.Groups != null || request.Names != null) || separate && request.Name != null)
+            throw new ArgumentException("Output groups and per-group names require separate mode.");
+
+        string[][] scopes = request.Groups?.Select(group => group.Folders).ToArray() ??
+            (separate ? folders.Select(folder => new[] { folder }).ToArray() : [folders]);
+        if (request.Names != null && request.Names.Length != scopes.Length)
+            throw new ArgumentException("Supply one name per output group in separate mode.");
+        var inputs = source == null ? null : JobFolders.Assign(source, scopes, request.Groups == null ? null : folders);
 
         long inputBytes = 0;
         foreach (string pack in packs)
@@ -143,34 +172,24 @@ internal static class PackJobs
 
         var outputs = new List<JobOutput>();
         var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        void Add(string name, string[] selected, Selection? input)
+        void Add(string name, int index)
         {
             string path = Path.Combine(directory, BinName(name));
             if (!destinations.Add(path))
                 throw new ArgumentException($"Duplicate output name. Choose distinct names: {path}");
             if (mode == JobMode.Migrate && StringComparer.OrdinalIgnoreCase.Equals(path, packs[0]))
                 throw new ArgumentException("Choose a different file for the selected part of a BIN.");
-            if (input?.Files.Count == 0) throw new InvalidDataException("No supported images in the selection.");
-            outputs.Add(new(path, selected, packs, input, inputBytes + (input?.SourceSize ?? 0), JobStamp.Read(path)));
+            var input = inputs?[index];
+            if (input?.Count == 0) throw new InvalidDataException("No supported images in the selection.");
+            outputs.Add(new(path, scopes[index], packs, input, inputBytes + (input?.Bytes ?? 0), JobStamp.Read(path)));
         }
 
         if (separate)
         {
-            // 一次分派所有图片，避免选了 N 个子目录就遍历 N 次整份图库。
-            var selection = new JobFolders(folders);
-            var slots = source!.Groups.ToDictionary(g => g.Key, g => selection.Find(g.Key),
-                StringComparer.OrdinalIgnoreCase);
-            var files = folders.Select(_ => new List<Input>()).ToArray();
-            foreach (var item in source.Files)
-            {
-                int index = slots[item.Group];
-                if (index >= 0) files[index].Add(item);
-            }
-            for (int i = 0; i < folders.Length; i++)
-            {
-                string name = request.Names?[i] ?? DefaultName(source, folders[i]);
-                Add(name, [folders[i]], source with { Files = files[i] });
-            }
+            var names = request.Names ?? (request.Groups == null
+                ? folders.Select(folder => DefaultName(source!, folder)).ToArray()
+                : DefaultNames(source!, request.Groups));
+            for (int i = 0; i < names.Length; i++) Add(names[i], i);
         }
         else
         {
@@ -181,7 +200,7 @@ internal static class PackJobs
                 JobMode.Migrate => "Migrated.bin",
                 _ => "Main.bin"
             };
-            Add(name, folders, source == null ? null : Filter(source, folders));
+            Add(name, 0);
         }
         return new(mode, outputs.ToArray(), request.Compact, JobFolders.Normalize(request.Exclude ?? []),
             request.LowMemory);
@@ -196,8 +215,9 @@ internal static class PackJobs
             batch.Prepare(plan, token, progress);
             return batch;
         }
-        catch
+        catch (Exception error)
         {
+            plan.Status.Interrupted(error);
             batch.Dispose();
             throw;
         }

@@ -30,13 +30,18 @@ internal sealed class JobBatch(JobStatus status) : IDisposable
         foreach (var output in plan.Outputs)
         {
             token.ThrowIfCancellationRequested();
+            status.Begin(output.Destination);
             output.CheckDestination();
             if (output.Replaces && !output.Packs.Contains(output.Destination, StringComparer.OrdinalIgnoreCase))
             {
                 progress.Report(new(Phase.CheckingOriginals, 0, 0, output.Destination));
                 CheckOriginals(output, token, progress);
             }
-            results.Add(PrepareOutput(plan, output, token, progress));
+            var result = PrepareOutput(plan, output, token, progress);
+            results.Add(result);
+            // 合并明细要等用户确认后才写到最终暂存文件。
+            status.Finish(output.Destination, result.OutputBytes == 0 ? JobOutputState.Skipped :
+                pending[^1].Merge == null ? JobOutputState.Staged : JobOutputState.Prepared);
         }
         Results = results.ToArray();
     }
@@ -151,10 +156,27 @@ internal sealed class JobBatch(JobStatus status) : IDisposable
         if (finished) throw new InvalidOperationException("This batch is already closed.");
         finished = true;
         if (pending.Count == 0) throw new InvalidOperationException("No textures were converted.");
-        progress = status.Track(progress);
+        try
+        {
+            progress = status.Track(progress);
+            VerifyOutputs(token, progress);
+            CloseSources();
+            Commit(token, progress);
+        }
+        catch (Exception error)
+        {
+            status.Interrupted(error);
+            throw;
+        }
+        Dispose();
+    }
+
+    private void VerifyOutputs(CancellationToken token, IProgress<JobProgress> progress)
+    {
         foreach (var item in pending)
         {
             token.ThrowIfCancellationRequested();
+            status.Begin(item.Output.Destination);
             item.Output.CheckDestination();
             if (item.Merge != null)
             {
@@ -168,10 +190,8 @@ internal sealed class JobBatch(JobStatus status) : IDisposable
             if (verified.Bytes != item.Result.OutputBytes ||
                 verified.Count != (item.Result.Stats?.Images ?? item.Result.Converted))
                 throw new InvalidDataException($"Output does not match the plan: {item.Output.Destination}");
+            status.Finish(item.Output.Destination, JobOutputState.Staged);
         }
-        CloseSources();
-        Commit(token, progress);
-        Dispose();
     }
 
     private static void RequireUnchanged(string path, JobStamp? expected)
@@ -188,6 +208,7 @@ internal sealed class JobBatch(JobStatus status) : IDisposable
             foreach (var item in pending)
             {
                 string destination = item.Output.Destination;
+                status.Begin(destination);
                 progress.Report(new(Phase.Publishing, committed, pending.Count, destination));
                 token.ThrowIfCancellationRequested();
                 item.Output.CheckDestination();
@@ -211,6 +232,7 @@ internal sealed class JobBatch(JobStatus status) : IDisposable
                 committed++;
                 temporary.Remove(item.Staging);
                 item.Committed = JobStamp.Read(destination);
+                status.Finish(destination, JobOutputState.Committed);
             }
         }
         catch (Exception error)
@@ -233,11 +255,13 @@ internal sealed class JobBatch(JobStatus status) : IDisposable
                         File.Move(item.Output.Destination, item.Staging);
                         temporary.Add(item.Staging, item.Committed);
                     }
+                    status.Finish(item.Output.Destination, JobOutputState.RolledBack);
                 }
                 catch (Exception rollback) when (rollback is IOException or UnauthorizedAccessException)
                 {
                     // 不清理未能复位的备份，继续回滚同批的其他文件。
                     status.UncertainOutputs.Add(item.Output.Destination);
+                    status.Finish(item.Output.Destination, JobOutputState.Uncertain);
                     if (item.Output.Replaces && File.Exists(item.Backup))
                         status.RetainedFiles.Add(item.Backup);
                     failures.Add(new IOException($"Rollback failed: {item.Output.Destination}", rollback));
