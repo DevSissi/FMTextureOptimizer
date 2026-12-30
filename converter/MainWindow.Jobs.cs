@@ -19,7 +19,9 @@ public partial class MainWindow
             var plan = await Task.Run(() => PackJobs.Plan(request), token);
             token.ThrowIfCancellationRequested();
             State("");
-            await Ask("输出清单", Scope(plan), details: Describe(plan, request.Source));
+            var checklist = new ChecklistWindow(this, Scope(plan), ChecklistRows(plan, request.Source).ToArray());
+            using var registration = token.Register(() => Dispatcher.InvokeAsync(checklist.Close));
+            checklist.ShowDialog();
         });
     }
 
@@ -36,30 +38,32 @@ public partial class MainWindow
         });
     }
 
-    private static string Describe(JobPlan plan, Selection? source)
+    // 清单、复制和写入确认均按实际分包范围展示，避免把已拆出的子目录再次列入父包。
+    private static IEnumerable<ChecklistRow> ChecklistRows(JobPlan plan, Selection? source)
     {
-        var text = new StringBuilder();
-        var first = plan.Outputs[0];
-        if (plan.LowMemory && source != null) text.AppendLine("本次转换使用低内存模式。");
-        text.AppendLine("输出位置  " + Path.GetDirectoryName(first.Destination));
-        if (source is { VirtualRoot: false }) text.AppendLine("原图目录  " + source.Root);
-        text.AppendLine();
+        if (source != null)
+        {
+            string compression = plan.Compression == CompressionMode.Space ? "空间优先" : "性能优先";
+            if (plan.LowMemory) compression += "  ·  低内存模式";
+            if (plan.Mode == JobMode.Append) compression += "（仅用于本次新增的原图，原包纹理不重新编码）";
+            yield return new("压缩方式", compression);
+        }
+        yield return new("输出位置", Path.GetDirectoryName(plan.Outputs[0].Destination)!);
+        if (source is { VirtualRoot: false }) yield return new("原图目录", source.Root);
         foreach (var output in plan.Outputs)
         {
-            text.AppendLine((output.Replaces ? "替换  " : "新建  ") + Path.GetFileName(output.Destination));
-            foreach (var pack in output.Packs) text.AppendLine("  图包  " + pack);
-            if (source != null)
+            yield return new(output.Replaces ? "替换" : "新建", Path.GetFileName(output.Destination),
+                output.Replaces, source == null ? "" : $"原图 {output.Count:N0} 张  ·  {Size(output.SourceBytes)}",
+                output.Destination);
+            for (int i = 0; i < output.Packs.Length; i++)
+                yield return new(output.Packs.Length == 1 ? "输入图包" : $"图包 {i + 1}", output.Packs[i]);
+            if (source == null) continue;
+            foreach (string folder in output.Folders)
             {
-                foreach (string folder in output.Folders)
-                {
-                    string display = source.VirtualRoot ? UiFolder.Describe(FolderPath(source, folder)) : UiFolder.Describe(folder);
-                    text.AppendLine("  来源  " + display.Replace('/', '\\'));
-                }
-                text.AppendLine($"  原图  {output.Count:N0} 张  ·  {Size(output.SourceBytes)}");
+                string path = source.VirtualRoot ? FolderPath(source, folder) : folder;
+                yield return new("来源", UiFolder.Describe(path).Replace('/', '\\'));
             }
-            text.AppendLine();
         }
-        return text.ToString().TrimEnd();
     }
 
     private static string Results(JobResult[] results, JobMode mode)
@@ -264,7 +268,7 @@ public partial class MainWindow
             var request = Request() with { LowMemory = lowMemory };
             var plan = await Task.Run(() => PackJobs.Plan(request), token);
             token.ThrowIfCancellationRequested();
-            string scope = Describe(plan, request.Source);
+            string scope = ChecklistRow.Describe(ChecklistRows(plan, request.Source));
             if (UsesFolders && !await Ask("确认转换范围", Scope(plan), "开始转换", scope))
             {
                 State("转换已取消", "没有写入任何图包。");
