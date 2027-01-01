@@ -4,7 +4,7 @@ using System.Xml;
 
 namespace FMTextureOptimizer;
 
-// 原图转换和双文件旧包共用相同的 XML 解析规则。图像序号只引用成功入包的路径。
+// 转换、旧包补表和游戏扫描共用 XML 结构与路径规则，图片查找由各自的索引提供。
 internal static class TextureMappings
 {
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
@@ -57,7 +57,11 @@ internal static class TextureMappings
     {
         // 低内存模式直接查找已排序的图片列表，省去完整路径字典。
         var comparer = Comparer<BinImage>.Create((a, b) => Names.Compare(a.Path, b.Path));
-        int Search(string path) => images.BinarySearch(new(path, 0, 0, 0), comparer);
+        int? Search(string path)
+        {
+            int index = images.BinarySearch(new(path, 0, 0, 0), comparer);
+            return index >= 0 ? index : null;
+        }
         var rows = Collect(root, images, configs, token, roots, lowMemory ? Search : null);
         rows.ApplyPortraits(images, token);
         return rows;
@@ -65,20 +69,13 @@ internal static class TextureMappings
 
     // 跨目录选择时，roots 将逻辑目录映射到实际目录。
     private static XmlMappingTable Collect(string root, IReadOnlyList<BinImage> images, List<BinConfig> configs,
-        CancellationToken token, IReadOnlyDictionary<string, string> roots, Func<string, int> exact = null)
+        CancellationToken token, IReadOnlyDictionary<string, string> roots, Func<string, int?> exact = null)
     {
         var rows = new XmlMappingTable(configs.Count);
         var sources = exact == null ? new Dictionary<string, int>(images.Count, Names) : null;
         var alternatives = new Dictionary<string, int>(Names);
-        exact ??= path => sources.TryGetValue(path, out int index) ? index : -1;
-        Func<string, int> find = path =>
-        {
-            // 扩展名也可能是文件名的一部分。精确匹配优先，省略扩展名时先查 PNG，再查其他格式。
-            int index = exact(path);
-            if (index < 0) index = exact(path + ".png");
-            if (index >= 0) return index;
-            return alternatives.TryGetValue(path, out index) ? index : -1;
-        };
+        exact ??= path => sources.TryGetValue(path, out int index) ? index : null;
+        Func<string, int?> alternative = path => alternatives.TryGetValue(path, out int index) ? index : null;
 
         var folders = new HashSet<string>(Names);
         for (int i = 0; i < images.Count; i++)
@@ -88,12 +85,7 @@ internal static class TextureMappings
             sources?.Add(name, i);
             if (!name.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
                 alternatives.TryAdd(Path.ChangeExtension(name, null), i);
-            string folder = name[..(name.LastIndexOf('/') + 1)];
-            while (folder.Length > 0 && folders.Add(folder))
-            {
-                if (roots?.ContainsKey(folder[..^1]) == true) break;
-                folder = folder[..(folder.LastIndexOf('/', folder.Length - 2) + 1)];
-            }
+            AddFolders(folders, name, roots);
         }
         if (roots == null) folders.Add("");
         foreach (var config in configs) folders.Remove(config.Path[..(config.Path.LastIndexOf('/') + 1)]);
@@ -110,47 +102,25 @@ internal static class TextureMappings
             var stamp = Stamp.Read(file);
             if (stamp.Length == 0) continue;
             string directory = Path.GetFileName(Path.TrimEndingDirectorySeparator(physical));
-            bool complete = !HasExtraLists(physical), maps = false;
+            bool complete = !HasExtraLists(physical);
             bool? hasUnpacked = null;
             try
             {
-                using var xml = XmlReader.Create(file, new XmlReaderSettings
+                bool valid = ReadConfig(file, (from, to) =>
                 {
-                    IgnoreComments = true, IgnoreWhitespace = true, XmlResolver = null
-                });
-                while (xml.Read())
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (xml.NodeType == XmlNodeType.EndElement && xml.Depth == 1) maps = false;
-                    if (xml.NodeType != XmlNodeType.Element) continue;
-                    if (xml.Depth == 0 && xml.Name == "record") continue;
-                    if (xml.Depth == 1 && xml.Name == "boolean") continue;
-                    if (xml.Depth == 1 && xml.Name == "list" && xml.GetAttribute("id") == "maps")
-                    {
-                        maps = !xml.IsEmptyElement;
-                        continue;
-                    }
-                    string from = xml.GetAttribute("from"), to = xml.GetAttribute("to");
-                    if (!maps || xml.Depth != 2 || xml.Name != "record" ||
-                        string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to) ||
-                        from.Any(char.IsControl) || to.Any(char.IsControl))
-                    {
-                        complete = false;
-                        continue;
-                    }
-                    int image = Resolve(folder, directory, from, find);
-                    if (image < 0)
+                    if (Resolve(folder, directory, from, exact, alternative) is not int image)
                     {
                         // 未安装的替代款不影响已安装图片。仍有未转换图片时，保留 FM 补查原件的机会。
                         if (from.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
                             (hasUnpacked ??= Directory.EnumerateFiles(physical)
-                                .Any(p => IsImage(p) && exact(folder + Path.GetFileName(p)) < 0)))
+                                .Any(p => IsImage(p) && exact(folder + Path.GetFileName(p)) == null)))
                             complete = false;
-                        continue;
+                        return;
                     }
                     if (images[image].Path.LastIndexOf('/') + 1 != folder.Length) complete = false;
                     rows.Add(image, to);
-                }
+                }, token);
+                complete &= valid;
             }
             catch (XmlException)
             {
@@ -165,6 +135,16 @@ internal static class TextureMappings
         return rows;
     }
 
+    internal static void AddFolders(HashSet<string> folders, string name, IReadOnlyDictionary<string, string> roots = null)
+    {
+        string folder = name[..(name.LastIndexOf('/') + 1)];
+        while (folder.Length > 0 && folders.Add(folder))
+        {
+            if (roots?.ContainsKey(folder[..^1]) == true) break;
+            folder = folder[..(folder.LastIndexOf('/', folder.Length - 2) + 1)];
+        }
+    }
+
     private static int CompareFolders(string a, string b)
     {
         string[] left = a.Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -177,22 +157,60 @@ internal static class TextureMappings
         return right.Length.CompareTo(left.Length);
     }
 
-    private static int Resolve(string folder, string directory, string from, Func<string, int> find)
+    /// <summary>
+    /// 逐条读取标准 maps，返回整份结构是否有效。空列表有效，缺少列表无效。
+    /// 回调可能先于结构错误或 XmlException，调用方决定是否保留局部结果。
+    /// </summary>
+    internal static bool ReadConfig(string file, Action<string, string> add, CancellationToken token = default)
     {
-        if (Path.IsPathRooted(from) || from.Contains(':')) return -1;
+        using var xml = XmlReader.Create(file, new XmlReaderSettings
+        {
+            IgnoreComments = true, IgnoreWhitespace = true, XmlResolver = null
+        });
+        bool valid = true, found = false, maps = false;
+        while (xml.Read())
+        {
+            token.ThrowIfCancellationRequested();
+            if (xml.NodeType == XmlNodeType.EndElement && xml.Depth == 1) maps = false;
+            if (xml.NodeType is XmlNodeType.Text or XmlNodeType.CDATA) valid = false;
+            if (xml.NodeType != XmlNodeType.Element) continue;
+            if (xml.Depth == 0 && xml.Name == "record") continue;
+            if (xml.Depth == 1 && xml.Name == "boolean") continue;
+            if (xml.Depth == 1 && xml.Name == "list" && xml.GetAttribute("id") == "maps")
+            {
+                found = true;
+                maps = !xml.IsEmptyElement;
+                continue;
+            }
+            string from = xml.GetAttribute("from"), to = xml.GetAttribute("to");
+            if (!maps || xml.Depth != 2 || xml.Name != "record" ||
+                string.IsNullOrWhiteSpace(from) || string.IsNullOrWhiteSpace(to) ||
+                from.Any(char.IsControl) || to.Any(char.IsControl))
+                valid = false;
+            else add(from, to);
+        }
+        return valid && found;
+    }
+
+    internal static T? Resolve<T>(string folder, string directory, string from, Func<string, T?> exact,
+        Func<string, T?> alternative) where T : struct
+    {
+        // 扩展名也可能是文件名的一部分。精确匹配优先，省略扩展名时先查 PNG，再查其他格式。
+        T? Find(string path) => exact(path) ?? exact(path + ".png") ?? alternative(path);
+        if (Path.IsPathRooted(from) || from.Contains(':')) return null;
         string relative = from.Replace('\\', '/');
         if (relative.Contains('/'))
         {
             string[] segments = relative.Split('/', StringSplitOptions.RemoveEmptyEntries);
-            if (segments.Contains("..")) return -1;
+            if (segments.Contains("..")) return null;
             relative = string.Join("/", segments.Where(s => s != "."));
         }
         // 有的球衣名在扩展名前含空格。以原始相对名直接查表，避免 Windows 规范化路径时丢失空格。
-        int result = find(folder + relative);
-        if (result >= 0) return result;
+        var result = Find(folder + relative);
+        if (result.HasValue) return result;
         // 一些球场包把 config.xml 本身也放进了 images，from 仍保留 images/ 前缀。
         int slash = relative.IndexOf('/');
-        if (slash < 0 || !Names.Equals(relative[..slash], directory)) return -1;
-        return find(folder + relative[(slash + 1)..]);
+        if (slash < 0 || !Names.Equals(relative[..slash], directory)) return null;
+        return Find(folder + relative[(slash + 1)..]);
     }
 }

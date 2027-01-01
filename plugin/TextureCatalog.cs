@@ -37,7 +37,6 @@ public readonly struct TextureInfo
 {
     internal IBinSource Source { get; }
     internal int ImageIndex { get; }
-    internal int MappingIndex { get; }
     internal int FrameIndex => Source.Images[ImageIndex].Frame;
     internal BinFrame Frame => Source.Frames[FrameIndex];
     // BC1 只存不透明图。即使没有头像标记，也不能把颜色块当作 BC3 的透明度采样。
@@ -46,17 +45,17 @@ public readonly struct TextureInfo
     public string BinPath => Source.FilePath;
     public string RelativePath => Source.Images[ImageIndex].Path;
     public string GameKey { get; }
-    public string Target => MappingIndex < 0 ? null : Source.Mappings[MappingIndex].Target;
+    public string Target { get; }
     public int Width => Frame.Width;
     public int Height => Frame.Height;
     public int MipCount => Frame.MipCount;
 
-    internal TextureInfo(IBinSource source, int image, int mapping, string key) =>
-        (Source, ImageIndex, MappingIndex, GameKey) = (source, image, mapping, key);
+    internal TextureInfo(IBinSource source, int image, string target, string key) =>
+        (Source, ImageIndex, Target, GameKey) = (source, image, target, key);
 }
 
 // 每个扫描根只维护一套索引。大多数键只有一张图，只有重名时才分配指向旧记录的节点。
-internal sealed class TextureCatalog : IDisposable
+internal sealed partial class TextureCatalog : IDisposable
 {
     private readonly record struct Hit(int Pack, int Row, Previous Lower = null);
     private sealed class Previous
@@ -67,33 +66,32 @@ internal sealed class TextureCatalog : IDisposable
 
     private readonly IBinSource[] packs;
     private readonly Dictionary<string, Hit> paths;
-    private readonly Dictionary<string, Hit> keys;
-    private Dictionary<(string Kind, string Id), Hit> icons;
-    private readonly HashSet<(IBinSource Source, int Config)> excluded = new();
+    private MappingIndex current;
     private readonly HashSet<(IBinSource Source, int Frame)> damaged = new();
     private bool disposed;
 
     internal string Root { get; }
     internal IReadOnlyList<IBinSource> Packs => packs;
-    internal IEnumerable<string> GameKeys { get { lock (keys) return keys.Keys.ToArray(); } }
+    internal IEnumerable<string> GameKeys { get { lock (paths) return Index.Keys.Keys; } }
+
+    // 首次扫描直接构建生效索引。提前查询时才需要先建一份纯 BIN 索引。
+    private MappingIndex Index => current ??= BuildIndex(new(false), null);
 
     private TextureCatalog(string root, IBinSource[] sources)
     {
         Root = root;
         packs = sources;
         paths = new(packs.Sum(p => p.Images.Count), StringComparer.OrdinalIgnoreCase);
-        keys = new(packs.Sum(p => p.Mappings.Count), StringComparer.Ordinal);
         for (int p = 0; p < packs.Length; p++)
         {
             var pack = packs[p];
             for (int i = 0; i < pack.Images.Count; i++)
                 Add(paths, pack.Images[i].Path, new(p, i));
-            for (int i = 0; i < pack.Mappings.Count; i++)
+            for (int i = 0; i < pack.Configs.Count; i++)
             {
-                var resource = pack.Mappings[i].Resource;
-                // 预览图的 XML 语义独立于完整头像。只给实际有图标的包建表，不向 FM 虚构资源键。
-                if (!string.IsNullOrEmpty(resource.GameKey)) Add(keys, resource.GameKey, new(p, i));
-                else if (ResourceKeys.IsPortraitIcon(resource)) Add(icons ??= new(), (resource.Kind, resource.Id), new(p, i));
+                string path = pack.Configs[i].Path;
+                if (!configs.TryGetValue(path, out var file)) configs.Add(path, file = new());
+                file.Sources.Add((p, i));
             }
         }
     }
@@ -140,55 +138,36 @@ internal sealed class TextureCatalog : IDisposable
 
     private static void Add<TKey>(Dictionary<TKey, Hit> index, TKey key, Hit hit)
     {
-        if (!index.TryAdd(key, hit)) index[key] = Insert(index[key], hit);
-    }
-
-    // 原生 FM 解析出的别名可能晚于其他包的登记。优先级取决于包名和原始排列，不能取决于回调时间。
-    private static Hit Insert(Hit current, Hit added)
-    {
-        if (added.Pack > current.Pack || (added.Pack == current.Pack && added.Row > current.Row))
-            return added with { Lower = new(current) };
-        if (added.Pack == current.Pack && added.Row == current.Row) return current;
-        return current with { Lower = new(current.Lower == null ? added : Insert(current.Lower.Value, added)) };
-    }
-
-    internal void RegisterKey(string key, IBinSource pack, int mappingIndex)
-    {
-        lock (keys) Add(keys, key, new(Array.IndexOf(packs, pack), mappingIndex));
-    }
-
-    internal void ExcludeConfig(IBinSource pack, int configIndex)
-    {
-        lock (keys) excluded.Add((pack, configIndex));
+        // 建表时按包、配置和图片顺序登记，原生规则也在对应行就地解析。
+        if (!index.TryAdd(key, hit)) index[key] = hit with { Lower = new(index[key]) };
     }
 
     internal void MarkDamaged(TextureInfo info)
     {
-        lock (keys) damaged.Add((info.Source, info.FrameIndex));
+        lock (paths) damaged.Add((info.Source, info.FrameIndex));
     }
 
-    private Hit? Find(TextureQuery query)
+    private Hit? Find(TextureQuery query, MappingIndex index)
     {
         if (query.IsIcon)
-            return icons != null && icons.TryGetValue((query.Kind, query.Value), out var icon) ? icon : null;
+            return index.Icons != null && index.Icons.TryGetValue((query.Kind, query.Value), out var icon) ? icon : null;
         return !string.IsNullOrEmpty(query.Value) &&
-            (query.IsPath ? paths : keys).TryGetValue(query.Value, out var hit) ? hit : null;
+            (query.IsPath ? paths : index.Keys).TryGetValue(query.Value, out var hit) ? hit : null;
     }
 
-    private bool Take(TextureQuery query, ref Hit? next, out TextureInfo info, bool includeDamaged = false)
+    private bool Take(TextureQuery query, MappingIndex index, ref Hit? next, out TextureInfo info, bool includeDamaged = false)
     {
         while (!disposed && next is Hit hit)
         {
             next = hit.Lower?.Value;
             var pack = packs[hit.Pack];
             if (query.IsPath)
-                info = new(pack, hit.Row, -1, null);
+                info = new(pack, hit.Row, null, null);
             else
             {
-                var map = pack.Mappings[hit.Row];
-                if ((query.Kind != null && map.Resource.Kind != query.Kind) ||
-                    (excluded.Count != 0 && excluded.Contains((pack, map.Config)))) continue;
-                info = new(pack, map.Image, hit.Row, query.IsIcon ? map.Resource.GameKey : query.Value);
+                var map = hit.Row < 0 ? index.External[~hit.Row] : pack.Mappings[hit.Row];
+                if (query.Kind != null && map.Resource.Kind != query.Kind) continue;
+                info = new(pack, map.Image, map.Target, query.IsIcon ? map.Resource.GameKey : query.Value);
             }
             if (includeDamaged || damaged.Count == 0 || !damaged.Contains((pack, info.FrameIndex))) return true;
         }
@@ -201,22 +180,28 @@ internal sealed class TextureCatalog : IDisposable
 
     internal bool TryGet(TextureQuery query, out TextureInfo info)
     {
-        lock (keys)
+        lock (paths)
         {
-            var hit = Find(query);
-            return Take(query, ref hit, out info);
+            var index = query.IsPath ? null : Index;
+            var hit = Find(query, index);
+            return Take(query, index, ref hit, out info);
         }
     }
 
     internal IEnumerable<TextureInfo> Candidates(TextureQuery query, bool includeDamaged = false)
     {
         Hit? hit;
-        lock (keys) hit = Find(query);
+        MappingIndex index;
+        lock (paths)
+        {
+            index = query.IsPath ? null : Index;
+            hit = Find(query, index);
+        }
         while (hit != null)
         {
             TextureInfo info;
-            lock (keys)
-                if (!Take(query, ref hit, out info, includeDamaged)) yield break;
+            lock (paths)
+                if (!Take(query, index, ref hit, out info, includeDamaged)) yield break;
             yield return info;
         }
     }
@@ -234,7 +219,7 @@ internal sealed class TextureCatalog : IDisposable
 
     public void Dispose()
     {
-        lock (keys)
+        lock (paths)
         {
             if (disposed) return;
             disposed = true;

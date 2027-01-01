@@ -34,6 +34,12 @@ graphics/
 
 文件名可用中文。数字前缀建议用相同位数，例如 `01`、`02`、`10`。分享 2.x 图包时，只需复制对应的 BIN。改名、增减图包或更改启用状态后，请重启游戏。
 
+## 每赛季只更新头像分配
+
+**此功能已加入开发版插件，已发布的 2.1.1 尚不包含。** 如果随机人头像工具只重新分配已有图片，第一次把整套候选图片转成 BIN。以后让工具在原目录更新 `config.xml` 即可。下次游戏扫描时插件自动采用新分配，图片继续从 BIN 读取。无需手动刷新或再次转换。
+
+例如，原来在 `graphics/faces/NG/config.xml` 里把 `a` 分给 `r-10001`，新赛季可以改成 `b`，再把 `a` 分给其他人。两张图片都已入包时，即使移走原图也能换人。添加新图片或替换图片内容后，要把这些图片转换进 BIN。文件位置、变化检测和回退规则见[原图和 XML](plugin/README.md#原图和-xml)。
+
 ## 自己制作图包
 
 在“纹理转换”页打开 `graphics`，勾选要处理的图片目录。使用 FMU 皮肤时，取消勾选 `FMU Trophy Links`，让它的图片和 XML 继续由皮肤切换工具管理。
@@ -94,6 +100,12 @@ pwsh -File ./tools/Build-PlayerRelease.ps1
 
 ```powershell
 pwsh -File ./tools/Test-Converter.ps1 -Converter ./release/v2.1.1/FMTextureOptimizer.Converter.exe -SamplePng ./sample.png -SampleJpeg ./sample.jpg -SampleWebP ./sample.webp
+```
+
+在 Windows 上检查外部 XML 时，使用本次构建的插件和转换器。脚本在 `.scratch/` 下生成并清理隔离图包，在同一进程中反复更新 XML，核对实际命中的包、图片路径和帧号。此测试不启动游戏。
+
+```powershell
+pwsh -File ./tools/Test-ExternalXml.ps1 -Converter .scratch/dist/converter/FMTextureOptimizer.Converter.exe -Plugin .scratch/dist/plugin/FMTextureOptimizer/FMTextureOptimizer.dll
 ```
 
 ## 依赖
